@@ -1,0 +1,20 @@
+# Android emulator
+
+This puts a picture of a running Android emulator's screen on waterplane's main view on the phone. Under the picture it says which emulator it is, which app is in front and how long the emulator has been running. It only looks: there are no buttons and nothing is sent to the emulator. It never takes a picture of your desktop screen. The latest picture is kept in this plugin's own folder and overwritten each time; nothing goes into a repo.
+
+## Where to find it
+- **Main view** — a tile called "Android emulator". Tap the picture to enlarge it, use its refresh button, or switch on the tile's 2-second auto-update.
+- **Settings, Plugins, Android emulator** — the status line says which emulator is shown, or that none is running or adb was not found.
+
+## Settings
+- **adb program** — optional. The full path of `adb`. Empty = it looks on the PATH, then in the Android SDK folder (`$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, `~/Library/Android/sdk` on a Mac, `~/Android/Sdk` on Linux).
+- **Emulator** — optional. A serial such as `emulator-5554`. Empty = the first running emulator. A USB phone is never shown.
+
+## For developers
+
+- `emulator.mjs` — pure parsers (`parseDevices`, `parseForeground`, `parseAvdName`, `runningSeconds`, `formatRunning`) and `readTile`, which runs only `adb devices -l`, `emu avd name`, `getprop`, `dumpsys activity activities`, `exec-out screencap -p` and `ps` (all `execFile`, 6 s timeout, bounded output).
+- Frame: on macOS the PNG is downscaled with `sips -Z 800` to JPEG quality 70 in `api.dataDir`; elsewhere the PNG is passed through if at most 2 MB (core's `PLUGIN_TILE_FRAME_MAX`), else no frame and a note.
+- "Running for" comes from `ps` elapsed time of the one process whose command has `-avd <name>` (or `-port <n>`); no exact single match leaves the line out.
+- Needs plugin API 2.13 (`api.tile`).
+
+Install: add this directory to `~/.config/waterplane/plugin-paths.json`, then `npm run restart` in usmc. Test: `npm test`.
