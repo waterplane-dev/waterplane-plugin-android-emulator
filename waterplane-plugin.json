@@ -6,7 +6,7 @@
   "description": "A picture tile on the main phone view showing a running Android emulator's screen, read through adb (screencap), with its name, the app in front and how long it has been running. Read-only: no buttons, no input to the emulator.",
   "summary": "Shows a running Android emulator's screen as a tile on the main view.",
   "places": [
-    "Main view: a tile with the emulator's screen, its name, the app in front and how long it has run",
+    "Main view: a tile with the emulator screen and a few facts",
     "Settings: the adb program and which emulator to show"
   ],
   "settings": [
