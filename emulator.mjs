@@ -241,9 +241,13 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
     return { reading: { lines: [{ text: note, tone: "warn" }], frame: null, note }, status: { tone: "warn", text: note }, pickGone: false, shown: null };
   }
   const listing = await run(adb, ["devices", "-l"]);
+  if (listing === null) {
+    // A failed `adb devices` proves nothing: not "no emulator", and the pick is kept.
+    const note = "adb did not answer.";
+    return { reading: { lines: [{ text: note, tone: "warn" }], frame: null, note }, status: { tone: "warn", text: note }, pickGone: false, shown: null };
+  }
   const serials = parseDevices(listing);
-  // A pick is forgotten only on a listing that ANSWERED without it — a failed `adb devices` proves nothing.
-  const pickGone = !!picked && listing !== null && !serials.includes(picked);
+  const pickGone = !!picked && !serials.includes(picked);
   const wanted = String(settings.serial ?? "").trim();
   const serial = pickSerial({ serials, picked: pickGone ? null : picked, wanted });
   // One choice per running emulator, labelled by its AVD name (else its serial), when there are 2 or more.

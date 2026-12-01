@@ -156,6 +156,15 @@ test("readTile: no emulator", async () => {
   assert.equal(r.reading.frame, null);
 });
 
+test("readTile: adb that does not answer is a warning, never \"no emulator is running\"", async () => {
+  const r = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, run: async () => null });
+  assert.equal(r.reading.note, "adb did not answer.");
+  assert.equal(r.status.tone, "warn");
+  assert.equal(r.reading.frame, null);
+  assert.equal(r.shown, null);
+  assert.equal(r.pickGone, false);
+});
+
 test("readTile: two emulators, dim line, PNG passthrough off macOS", async () => {
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]), Buffer.alloc(100)]);
   const run = async (f, a) => {
