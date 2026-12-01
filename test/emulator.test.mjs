@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -432,5 +432,30 @@ test("host: the tile's pick survives a restart, is kept when adb does not answer
     assert.equal(onDisk(), null, "adb answered without it: forgotten on disk");
     again.box.devices = DEVICES;
     assert.equal((await again.reg.tile.read()).chosen, "emulator-5554", "and in memory: when emulator-5558 is back, the default rules again");
+  } finally { rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test("frames: two overlapping readings on macOS each get their own screen, and leave no scratch files behind", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "emu-frames-"));
+  const pngOf = (tag) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]), Buffer.from(tag.repeat(20))]);
+  const run = async (f, a) => {
+    const j = a.join(" ");
+    if (j === "devices -l") return DEVICES;
+    const shot = /^-s (\S+) exec-out screencap -p$/.exec(j);
+    if (shot) return pngOf(shot[1]);
+    if (f === "sips") {
+      await new Promise((r) => setTimeout(r, 20)); // both readings are past writing their PNG by now
+      copyFileSync(a[a.indexOf("--out") - 1], a[a.indexOf("--out") + 1]);
+      return "";
+    }
+    return null;
+  };
+  try {
+    const base = { settings: { adb: "/x/adb" }, exists: () => true, platform: "darwin", dataDir, run };
+    const [a, b] = await Promise.all([readTile({ ...base, picked: "emulator-5554" }), readTile({ ...base, picked: "emulator-5558" })]);
+    assert.equal(Buffer.from(a.reading.frame.bytes).toString("latin1").slice(8, 21), "emulator-5554");
+    assert.equal(Buffer.from(b.reading.frame.bytes).toString("latin1").slice(8, 21), "emulator-5558");
+    assert.equal(a.reading.frame.mime, "image/jpeg");
+    assert.deepEqual(readdirSync(dataDir), [], "no frame files are left in the plugin's folder");
   } finally { rmSync(dataDir, { recursive: true, force: true }); }
 });

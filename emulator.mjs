@@ -1,6 +1,6 @@
 /** Pure parsers and the reader for the Android emulator tile. No dependencies. */
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -309,13 +309,15 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   else {
     let bytes = null, mime = "image/jpeg";
     if (platform === "darwin" && dataDir) {
+      // A folder of its own per reading: readings can overlap, and one must never convert another's screen.
+      let dir = null;
       try {
         mkdirSync(dataDir, { recursive: true });
-        const inP = join(dataDir, "frame.png"), outP = join(dataDir, "frame.jpg");
+        dir = mkdtempSync(join(dataDir, "frame-"));
+        const inP = join(dir, "frame.png"), outP = join(dir, "frame.jpg");
         writeFileSync(inP, png);
         if (await run("sips", ["-Z", "800", "-s", "format", "jpeg", "-s", "formatOptions", "70", inP, "--out", outP]) !== null) bytes = readFileSync(outP);
-        rmSync(inP, { force: true });
-      } catch { bytes = null; }
+      } catch { bytes = null; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
     }
     if (!bytes && png.length <= FRAME_MAX) { bytes = png; mime = "image/png"; }
     if (bytes && bytes.length <= FRAME_MAX) frame = { mime, bytes: new Uint8Array(bytes), capturedAt: now };
