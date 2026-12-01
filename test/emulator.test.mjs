@@ -1,6 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { adbCandidates, formatRunning, parseAvdName, parseDevices, parseEtime, parseForeground, readTile, resolveAdb, runningSeconds } from "../emulator.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  adbCandidates, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, pickSerial, readTile, resolveAdb,
+  runningSeconds, savePick,
+} from "../emulator.mjs";
 
 const DEVICES = `List of devices attached
 emulator-5554          device product:sdk_gwear_arm64 model:sdk_gwear_arm64 device:emu64a transport_id:1
@@ -92,6 +98,64 @@ test("readTile: two emulators, dim line, PNG passthrough off macOS", async () =>
   assert.equal(t[0], "wp_p8pro_1 · Pixel");
   assert.equal(t[1], "Showing: com.a.b (Main)");
   assert.match(t[2], /^Running for 5 d 6 h$/);
-  assert.match(t[3], /2 emulators running; showing emulator-5554/);
+  assert.equal(t[3], "2 emulators running; showing emulator-5554", "no \"choose one in Settings\": the tile offers the choice");
   assert.equal(r.reading.lines[3].tone, "dim");
+  assert.deepEqual(r.reading.choices, [{ id: "emulator-5554", label: "wp_p8pro_1" }, { id: "emulator-5558", label: "wp_p8pro_1" }]);
+  assert.equal(r.reading.chosen, "emulator-5554");
+});
+
+/** A fake adb: two emulators with their own AVD names; `devices` can be made to fail. */
+function twoEmus({ devices = DEVICES } = {}) {
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]), Buffer.alloc(10)]);
+  return async (f, a) => {
+    const j = a.join(" ");
+    if (j === "devices -l") return devices;
+    if (j === "-s emulator-5554 emu avd name") return "Pixel_7\nOK\n";
+    if (j === "-s emulator-5558 emu avd name") return "junk name with spaces";
+    if (j.endsWith("screencap -p")) return png;
+    return null;
+  };
+}
+
+test("choices: one per running emulator, AVD name else serial; the tile's pick wins over Settings while it runs", async () => {
+  const base = { exists: () => true, platform: "linux", now: 1 };
+  const r = await readTile({ ...base, settings: { adb: "/x/adb", serial: "emulator-5554" }, picked: "emulator-5558", run: twoEmus() });
+  assert.deepEqual(r.reading.choices, [{ id: "emulator-5554", label: "Pixel_7" }, { id: "emulator-5558", label: "emulator-5558" }]);
+  assert.equal(r.reading.chosen, "emulator-5558");
+  assert.equal(r.pickGone, false);
+  const gone = await readTile({ ...base, settings: { adb: "/x/adb", serial: "emulator-5554" }, picked: "emulator-5560", run: twoEmus() });
+  assert.equal(gone.pickGone, true, "a pick that is no longer running is forgotten");
+  assert.equal(gone.reading.chosen, "emulator-5554", "and the Settings field rules again");
+  const blind = await readTile({ ...base, settings: { adb: "/x/adb" }, picked: "emulator-5558", run: twoEmus({ devices: null }) });
+  assert.equal(blind.pickGone, false, "a failed adb devices proves nothing");
+  const one = await readTile({ ...base, settings: { adb: "/x/adb" }, run: twoEmus({ devices: "emulator-5554 device\n" }) });
+  assert.equal("choices" in one.reading, false, "one emulator is not a choice");
+  const missing = await readTile({ ...base, settings: { adb: "/x/adb", serial: "emulator-5562" }, run: twoEmus() });
+  assert.equal(missing.reading.note, "emulator-5562 is not running.");
+  assert.equal(missing.reading.choices.length, 2, "the row still offers the running ones");
+  assert.equal("chosen" in missing.reading, false);
+});
+
+test("pickSerial, isSerial and the kept pick", () => {
+  const serials = ["emulator-5554", "emulator-5556"];
+  assert.equal(pickSerial({ serials, picked: "emulator-5556", wanted: "emulator-5554" }), "emulator-5556");
+  assert.equal(pickSerial({ serials, picked: "emulator-9", wanted: "emulator-5554" }), "emulator-5554");
+  assert.equal(pickSerial({ serials, picked: null, wanted: "emulator-9" }), null);
+  assert.equal(pickSerial({ serials, picked: null, wanted: "" }), "emulator-5554");
+  assert.equal(isSerial("emulator-5554"), true);
+  assert.equal(isSerial("R5CT1234"), false);
+  assert.equal(isSerial(5554), false);
+  const dir = mkdtempSync(join(tmpdir(), "emu-pick-"));
+  try {
+    assert.equal(loadPick(dir), null);
+    savePick(dir, "emulator-5556");
+    assert.equal(loadPick(dir), "emulator-5556");
+    savePick(dir, null);
+    assert.equal(loadPick(dir), null);
+    writeFileSync(join(dir, "chosen.json"), JSON.stringify({ serial: "../etc" }));
+    assert.equal(loadPick(dir), null, "only a serial is read back");
+    writeFileSync(join(dir, "chosen.json"), "{not json");
+    assert.equal(loadPick(dir), null);
+    assert.equal(loadPick(undefined), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

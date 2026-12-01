@@ -91,6 +91,45 @@ export function formatRunning(sec) {
   return `Running for ${mi} min`;
 }
 
+/** At most this many emulators are offered as choices (core's `PLUGIN_TILE_CHOICES_MAX`). */
+export const CHOICES_MAX = 8;
+const SERIAL_RE = /^emulator-\d+$/;
+const PICK_FILE = "chosen.json";
+
+/**
+ * Which emulator to show: the one picked on the tile while it runs, else the Settings field (null =
+ * that one is not running), else the first. `serials` are the running emulators.
+ */
+export function pickSerial({ serials, picked, wanted }) {
+  if (picked && serials.includes(picked)) return picked;
+  if (wanted) return serials.includes(wanted) ? wanted : null;
+  return serials[0] ?? null;
+}
+
+/** The serial picked on the tile, from the plugin's own folder; null when none or unreadable. */
+export function loadPick(dataDir, readFile = readFileSync) {
+  if (!dataDir) return null;
+  try {
+    const v = JSON.parse(String(readFile(join(dataDir, PICK_FILE), "utf8")))?.serial;
+    return typeof v === "string" && SERIAL_RE.test(v) ? v : null;
+  } catch { return null; }
+}
+
+/** Keep (or, with null, forget) the serial picked on the tile, so it survives a restart. Best effort. */
+export function savePick(dataDir, serial) {
+  if (!dataDir) return;
+  try {
+    if (serial === null) { rmSync(join(dataDir, PICK_FILE), { force: true }); return; }
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, PICK_FILE), JSON.stringify({ serial }));
+  } catch { /* the in-memory pick still holds */ }
+}
+
+/** Whether `id` is an emulator serial this plugin could have offered. */
+export function isSerial(id) {
+  return typeof id === "string" && SERIAL_RE.test(id);
+}
+
 export function makeRun() {
   return (file, args, { binary = false } = {}) => new Promise((resolve) => {
     execFile(file, args, { timeout: EXEC_TIMEOUT_MS, maxBuffer: OUT_MAX, encoding: binary ? "buffer" : "utf8", windowsHide: true }, (err, stdout) => {
@@ -102,25 +141,35 @@ export function makeRun() {
 const isPng = (b) => b && b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
 
 /**
- * One reading. `deps`: { run, exists, readFile, dataDir, platform, env, now }.
+ * One reading. `deps`: { run, exists, readFile, dataDir, picked, platform, env, now }. `picked` is the serial
+ * a person chose on the tile; `pickGone` in the answer says the listing answered without it (forget it).
  * Ordinary states (no adb, no emulator) answer with a note, never throw.
  * @returns {Promise<{reading: object, status: {tone: string, text: string}}>}
  */
-export async function readTile({ settings = {}, dataDir, run = makeRun(), exists = existsSync, platform = process.platform, env = process.env, now = Date.now() } = {}) {
+export async function readTile({ settings = {}, dataDir, picked = null, run = makeRun(), exists = existsSync, platform = process.platform, env = process.env, now = Date.now() } = {}) {
   const adb = resolveAdb({ setting: settings.adb, env, platform }, exists);
   if (!adb) {
     const note = "adb not found — set its path in this plugin's settings";
-    return { reading: { lines: [{ text: note, tone: "warn" }], frame: null, note }, status: { tone: "warn", text: note } };
+    return { reading: { lines: [{ text: note, tone: "warn" }], frame: null, note }, status: { tone: "warn", text: note }, pickGone: false };
   }
-  const serials = parseDevices(await run(adb, ["devices", "-l"]));
+  const listing = await run(adb, ["devices", "-l"]);
+  const serials = parseDevices(listing);
+  // A pick is forgotten only on a listing that ANSWERED without it — a failed `adb devices` proves nothing.
+  const pickGone = !!picked && listing !== null && !serials.includes(picked);
   const wanted = String(settings.serial ?? "").trim();
-  const serial = wanted ? (serials.includes(wanted) ? wanted : null) : serials[0] ?? null;
+  const serial = pickSerial({ serials, picked: pickGone ? null : picked, wanted });
+  // One choice per running emulator, labelled by its AVD name (else its serial), when there are 2 or more.
+  const names = new Map();
+  if (serials.length >= 2) {
+    for (const s of serials.slice(0, CHOICES_MAX)) names.set(s, parseAvdName(await run(adb, ["-s", s, "emu", "avd", "name"])));
+  }
+  const choices = serials.length >= 2 ? serials.slice(0, CHOICES_MAX).map((id) => ({ id, label: names.get(id) ?? id })) : null;
   if (!serial) {
     const note = wanted ? `${wanted} is not running.` : "No Android emulator is running.";
-    return { reading: { lines: [], frame: null, note }, status: { tone: "ok", text: note } };
+    return { reading: { lines: [], frame: null, note, ...(choices ? { choices } : {}) }, status: { tone: "ok", text: note }, pickGone };
   }
   const lines = [];
-  const avd = parseAvdName(await run(adb, ["-s", serial, "emu", "avd", "name"]));
+  const avd = names.has(serial) ? names.get(serial) : parseAvdName(await run(adb, ["-s", serial, "emu", "avd", "name"]));
   const model = String((await run(adb, ["-s", serial, "shell", "getprop", "ro.product.model"])) ?? "").trim();
   const head = [avd ?? serial, model].filter(Boolean).join(" · ");
   if (head) lines.push({ text: head });
@@ -129,7 +178,7 @@ export async function readTile({ settings = {}, dataDir, run = makeRun(), exists
   const ps = await run("ps", ["-axo", "etime,command"]);
   const running = ps ? formatRunning(runningSeconds(ps, avd, serial)) : null;
   if (running) lines.push({ text: running });
-  if (!wanted && serials.length > 1) lines.push({ text: `${serials.length} emulators running; showing ${serial} (choose one in Settings)`, tone: "dim" });
+  if (serials.length > 1) lines.push({ text: `${serials.length} emulators running; showing ${serial}`, tone: "dim" });
 
   let frame = null, note;
   const png = await run(adb, ["-s", serial, "exec-out", "screencap", "-p"], { binary: true });
@@ -151,5 +200,6 @@ export async function readTile({ settings = {}, dataDir, run = makeRun(), exists
   }
   const out = { lines: lines.slice(0, 6), frame };
   if (note) out.note = note;
-  return { reading: out, status: note ? { tone: "warn", text: note } : { tone: "ok", text: `Showing ${serial}${avd ? ` (${avd})` : ""}.` } };
+  if (choices) { out.choices = choices; out.chosen = serial; }
+  return { reading: out, status: note ? { tone: "warn", text: note } : { tone: "ok", text: `Showing ${serial}${avd ? ` (${avd})` : ""}.` }, pickGone };
 }

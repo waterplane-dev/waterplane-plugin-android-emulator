@@ -3,10 +3,11 @@
   "name": "Android emulator",
   "version": "1.0.0",
   "apiVersion": "2.13",
-  "description": "A picture tile on a repo's card on Home, switched on per repo, showing a running Android emulator's screen, read through adb (screencap), with its name, the app in front and how long it has been running. Read-only: no buttons, no input to the emulator.",
+  "description": "A picture tile on a repo's card on Home, switched on per repo, showing a running Android emulator's screen, read through adb (screencap), with its name, the app in front and how long it has been running. Read-only: nothing is sent to the emulator; when several run, a row on the tile picks which one it shows.",
   "summary": "Shows a running Android emulator's screen as a tile on a repo's card.",
   "places": [
     "Repo card on Home: a tile with the emulator screen and a few facts",
+    "The tile, when several emulators run: tap one to show it",
     "Repo ⋯ › set up this repo › Simulators: show it on that repo's card",
     "Settings: the adb program and which emulator to show"
   ],
@@ -23,7 +24,7 @@
       "kind": "text",
       "key": "serial",
       "label": "Emulator",
-      "note": "Optional. An emulator's serial such as emulator-5554. Empty = the first running emulator. Only emulators are shown, never a USB phone.",
+      "note": "Optional. An emulator's serial such as emulator-5554. Empty = the first running emulator. One picked on the tile wins while it runs. Only emulators are shown, never a USB phone.",
       "default": "",
       "placeholder": "emulator-5554"
     }
