@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  adbCandidates, attachedCount, deviceUsers, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
+  adbCandidates, attachedCount, deviceUsers, isEmulatorProcess, listEmulators, parseListing, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
   pickSerial, readTile, resolveAdb, runningSeconds, savePick, shutdownShown, USERS_MAX,
 } from "../emulator.mjs";
 import { activate } from "../host.mjs";
@@ -50,12 +50,39 @@ const PS = [
   "07-02:13:08 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd ba3_wear_large -no-window",
   "01:00 /usr/bin/java -avd wp_p8pro_1",
 ].join("\n");
+/** "etime command" lines as ps rows (the shape `parsePs` gives). */
+const etimeRows = (text) => text.split("\n").map((l) => /^\s*(\S+)\s+(.*)$/.exec(l)).filter(Boolean).map((m) => ({ etime: m[1], cmd: m[2] }));
 test("running seconds: exact match only", () => {
-  assert.equal(runningSeconds(PS, "wp_p8pro_1", "emulator-5556"), parseEtime("05-06:48:41"));
-  assert.equal(runningSeconds(PS, "wp_p8", "emulator-5556"), null, "a prefix is not a match");
-  assert.equal(runningSeconds(PS + "\n02:00 /x/qemu-system-aarch64 -avd wp_p8pro_1", "wp_p8pro_1", null), null, "two matches = no guess");
-  assert.equal(runningSeconds("09:00 /x/emulator -port 5554 -avd a", null, "emulator-5554"), 540);
-  assert.equal(runningSeconds(PS, null, null), null);
+  assert.equal(runningSeconds(etimeRows(PS), "wp_p8pro_1", "emulator-5556"), parseEtime("05-06:48:41"));
+  assert.equal(runningSeconds(etimeRows(PS), "wp_p8", "emulator-5556"), null, "a prefix is not a match");
+  assert.equal(runningSeconds(etimeRows(PS + "\n02:00 /x/qemu-system-aarch64 -avd wp_p8pro_1"), "wp_p8pro_1", null), null, "two matches = no guess");
+  assert.equal(runningSeconds(etimeRows("09:00 /x/emulator -port 5554 -avd a"), null, "emulator-5554"), 540);
+  assert.equal(runningSeconds(etimeRows(PS), null, null), null);
+  assert.equal(runningSeconds(null, "a", "emulator-5554"), null);
+});
+
+test("one rule for \"the emulator itself\": running time and users agree, by the program's name", () => {
+  assert.equal(isEmulatorProcess("/sdk/emulator/emulator -avd a -port 5554"), true);
+  assert.equal(isEmulatorProcess("/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd a"), true);
+  assert.equal(isEmulatorProcess("emulator64-arm -avd a"), true);
+  assert.equal(isEmulatorProcess("/bin/sh -c /sdk/emulator/emulator -avd a"), false, "a shell wrapping it is not it");
+  assert.equal(isEmulatorProcess("adb -s emulator-5554 push /tmp/emulator /sdcard"), false);
+  const rows = [
+    { pid: 10, ppid: 1, etime: "10:00", cmd: "/bin/sh -c /sdk/emulator/emulator -avd a" },
+    { pid: 11, ppid: 10, etime: "09:59", cmd: "/sdk/emulator/emulator -avd a -port 5554" },
+  ];
+  assert.equal(runningSeconds(rows, "a", "emulator-5554"), 599, "the wrapper does not make it two matches");
+  assert.equal(runningSeconds([{ etime: "05:00", cmd: "/Users/J Doe/sdk/emulator/emulator -avd a -port 5554" }], "a", "emulator-5554"), null,
+    "known limit: an SDK path with a space hides the program, so no running time (never a wrong one)");
+  assert.deepEqual(deviceUsers([{ pid: 12, ppid: 1, etime: "01:00", cmd: "/opt/sdk/emulator/emulator -avd a -s emulator-5554" }], { serial: "emulator-5554", ownPid: 900 }), [], "the emulator is never its own user");
+});
+
+test("one parser of adb devices: the emulators and the count come from the same rows", () => {
+  const text = "* daemon not running; starting now at tcp:5037\nList of devices attached\nemulator-5554\tdevice product:x\nemulator-55x device\nR5CT1234 unauthorized usb:1\n\n";
+  assert.deepEqual(parseListing(text), [{ serial: "emulator-5554", state: "device" }, { serial: "emulator-55x", state: "device" }, { serial: "R5CT1234", state: "unauthorized" }]);
+  assert.deepEqual(parseDevices(text), ["emulator-5554"], "emulator-55x is not an emulator serial");
+  assert.equal(attachedCount(text), 3);
+  assert.equal(isSerial("emulator-55x"), false);
 });
 
 /** A fake `ps -axo pid=,ppid=,etime=,command=` table from [pid, ppid, etime, command] rows. */
@@ -227,6 +254,10 @@ test("pickSerial, isSerial and the kept pick", () => {
   assert.equal(pickSerial({ serials, picked: "emulator-9", wanted: "emulator-5554" }), "emulator-5554");
   assert.equal(pickSerial({ serials, picked: null, wanted: "emulator-9" }), null);
   assert.equal(pickSerial({ serials, picked: null, wanted: "" }), "emulator-5554");
+  assert.equal(pickSerial({ serials, picked: null, wanted: "", onlyOne: true }), null, "the button never guesses among several");
+  assert.equal(pickSerial({ serials: ["emulator-5556"], picked: null, wanted: "", onlyOne: true }), "emulator-5556");
+  assert.equal(pickSerial({ serials, picked: "emulator-5556", wanted: "", onlyOne: true }), "emulator-5556");
+  assert.equal(pickSerial({ serials, picked: "emulator-9", wanted: "emulator-9", onlyOne: true }), null);
   assert.equal(isSerial("emulator-5554"), true);
   assert.equal(isSerial("R5CT1234"), false);
   assert.equal(isSerial(5554), false);
@@ -359,4 +390,17 @@ test("host: the shutdown button acts on what the last read() showed; another act
     assert.deepEqual(a.kills(), ["-s emulator-5558 emu kill"]);
     assert.equal((await reg.action({ action: "pause" })).ok, false);
   } finally { rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test("listEmulators: the tile and the button read adb the same way, and a failure is never an empty list", async () => {
+  assert.deepEqual(await listEmulators({ settings: {}, env: {}, platform: "linux", exists: () => false, run: async () => DEVICES }),
+    { failed: "adb not found — set its path in this plugin's settings" });
+  assert.deepEqual(await listEmulators({ settings: { adb: "/x/adb" }, exists: () => true, run: async () => null }), { failed: "adb did not answer" });
+  assert.deepEqual(await listEmulators({ settings: { adb: "/x/adb" }, exists: () => true, run: async () => DEVICES }),
+    { adb: "/x/adb", serials: ["emulator-5554", "emulator-5558"], attached: 4 });
+  const deaf = async () => null;
+  const tile = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, run: deaf });
+  const button = await shutdownShown({ settings: { adb: "/x/adb" }, exists: () => true, run: deaf });
+  assert.equal(tile.reading.note, "adb did not answer.");
+  assert.equal(button.message, "adb did not answer. Nothing was shut down.");
 });

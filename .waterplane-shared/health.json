@@ -1,0 +1,5 @@
+{ "readings": [
+  { "key": "identityRules", "name": "Copies of \"what is an emulator\"",
+    "means": "Regex literals in the plugin's source that decide what an emulator serial or the emulator process is. 2 is the floor (one each); every extra copy can disagree about which emulator the tile shows or the button shuts down.",
+    "better": "lower", "unit": "rules", "run": ["node", "tools/health/identity-rules.mjs"] }
+] }

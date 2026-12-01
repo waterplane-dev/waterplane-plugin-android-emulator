@@ -26,14 +26,39 @@ export function resolveAdb(opts = {}, exists = existsSync) {
   return adbCandidates(opts).find((p) => exists(p)) ?? null;
 }
 
-/** Emulators in state `device` from `adb devices -l` (emulator-* serials only). */
-export function parseDevices(text) {
+/** An emulator's serial: `emulator-<console port>`. The one rule for "is this an emulator serial". */
+const SERIAL_RE = /^emulator-(\d+)$/;
+/** The emulator itself (the launcher and its qemu) by its program's name. The one rule for "is this the emulator". */
+const EMULATOR_EXE = /^(?:qemu-system-[\w-]+|emulator(?:64-\w+)?)$/;
+
+/** Whether `id` is an emulator serial this plugin could have offered. */
+export function isSerial(id) {
+  return typeof id === "string" && SERIAL_RE.test(id);
+}
+
+/** Whether a ps command line is the emulator itself: its program (first word) is the launcher or its qemu. */
+export function isEmulatorProcess(cmd) {
+  return EMULATOR_EXE.test(basename(String(cmd ?? "").trim().split(/\s+/)[0] ?? ""));
+}
+
+/**
+ * Every device row of `adb devices -l`: { serial, state }, emulators, USB phones and any state. The one
+ * parser of that listing; the header and the daemon's `* …` lines are not rows.
+ */
+export function parseListing(text) {
   const out = [];
-  for (const line of String(text ?? "").split("\n")) {
-    const m = /^(emulator-\d+)\s+(\S+)/.exec(line.trim());
-    if (m && m[2] === "device") out.push(m[1]);
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.trim();
+    if (/^List of devices/.test(line) || line.startsWith("*")) continue;
+    const m = /^(\S+)\s+(\S+)/.exec(line);
+    if (m) out.push({ serial: m[1], state: m[2] });
   }
   return out;
+}
+
+/** Emulators in state `device` from `adb devices -l` (emulator-* serials only). */
+export function parseDevices(text) {
+  return parseListing(text).filter((r) => r.state === "device" && isSerial(r.serial)).map((r) => r.serial);
 }
 
 /** Foreground app from `dumpsys activity activities`: { pkg, activity } or null. */
@@ -60,21 +85,18 @@ export function parseEtime(s) {
 }
 
 /**
- * Seconds the emulator for `avd` / `serial` has run, from `ps -axo etime,command` text. Only an
- * exact, single match counts: the process is qemu-system-* or emulator with `-avd <name>` or
+ * Seconds the emulator for `avd` / `serial` has run, from the rows of one ps table (`parsePs`). Only an
+ * exact, single match counts: the process is the emulator (`isEmulatorProcess`) with `-avd <name>` or
  * `-port <n>` for the serial. Anything else is null — never a guess.
  */
-export function runningSeconds(psText, avd, serial) {
-  const port = /^emulator-(\d+)$/.exec(serial ?? "")?.[1];
+export function runningSeconds(rows, avd, serial) {
+  const port = SERIAL_RE.exec(serial ?? "")?.[1];
   const hits = [];
-  for (const raw of String(psText ?? "").split("\n")) {
-    const m = /^\s*(\S+)\s+(.*)$/.exec(raw);
-    if (!m) continue;
-    const cmd = m[2];
-    if (!/(?:^|\/)(?:qemu-system-[\w-]+|emulator(?:64-\w+)?)(?:\s|$)/.test(cmd)) continue;
+  for (const { etime, cmd } of rows ?? []) {
+    if (!isEmulatorProcess(cmd)) continue;
     const byAvd = avd && new RegExp(`(?:^|\\s)-avd\\s+${avd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`).test(cmd);
     const byPort = port && new RegExp(`(?:^|\\s)-ports?\\s+${port}(?:[,\\s]|$)`).test(cmd);
-    if (byAvd || byPort) hits.push(parseEtime(m[1]));
+    if (byAvd || byPort) hits.push(parseEtime(etime));
   }
   if (hits.length !== 1 || hits[0] == null) return null;
   return hits[0];
@@ -95,16 +117,13 @@ export function parsePs(text) {
 
 /** How many devices `adb devices -l` lists at all: emulators in any state, USB phones, anything. */
 export function attachedCount(listing) {
-  return String(listing ?? "").split("\n")
-    .filter((l) => /^\S+\s+\S+/.test(l.trim()) && !/^List of devices/.test(l.trim()) && !l.trim().startsWith("*")).length;
+  return parseListing(listing).length;
 }
 
 /** At most this many users are named (core's `PLUGIN_TILE_USERS_MAX`). */
 export const USERS_MAX = 16;
 /** Flags whose next word names ONE device: adb -s/-t, flutter -d, maestro --device, scrcpy --serial. */
 const DEVICE_FLAGS = new Set(["-s", "-t", "-d", "--serial", "--device", "--device-id", "--udid"]);
-/** The emulator itself (the launcher and its qemu), never a user of it. */
-const EMULATOR_EXE = /^(?:qemu-system-[\w-]+|emulator(?:64-\w+)?)$/;
 /** adb commands that talk to the adb server only, never to a device (the server itself among them). */
 const ADB_HOST_ONLY = new Set(["server", "fork-server", "start-server", "kill-server", "devices", "version", "help", "connect", "disconnect", "pair", "mdns", "keygen"]);
 /** Gradle tasks that need the device: instrumented tests and installs. */
@@ -157,7 +176,7 @@ export function deviceUsers(rows, { serial, avd = null, single = false, ownPid =
     if (!Number.isInteger(r.pid) || r.pid <= 1 || r.pid === ownPid || r.ppid === ownPid) continue;
     const tok = String(r.cmd ?? "").split(/\s+/).filter(Boolean);
     const exe = basename(tok[0] ?? "");
-    if (EMULATOR_EXE.test(exe)) continue;
+    if (isEmulatorProcess(r.cmd)) continue;
     if (exe === "adb" && tok.some((t) => ADB_HOST_ONLY.has(t))) continue;
     const named = namedDevices(tok);
     const uses = named.length ? named.some((v) => v === serial || (!!avd && v === avd)) : single && isBareClient(tok);
@@ -180,16 +199,18 @@ export function formatRunning(sec) {
 
 /** At most this many emulators are offered as choices (core's `PLUGIN_TILE_CHOICES_MAX`). */
 export const CHOICES_MAX = 8;
-const SERIAL_RE = /^emulator-\d+$/;
 const PICK_FILE = "chosen.json";
 
 /**
- * Which emulator to show: the one picked on the tile while it runs, else the Settings field (null =
- * that one is not running), else the first. `serials` are the running emulators.
+ * Which emulator: the one picked on the tile while it runs, else the Settings field (null = that one is
+ * not running), else the first — or, with `onlyOne` (the shut-down button, which must not guess), the
+ * only one running and null when several run. `serials` are the running emulators. The one rule for
+ * both the tile and the button.
  */
-export function pickSerial({ serials, picked, wanted }) {
+export function pickSerial({ serials, picked, wanted, onlyOne = false }) {
   if (picked && serials.includes(picked)) return picked;
   if (wanted) return serials.includes(wanted) ? wanted : null;
+  if (onlyOne) return serials.length === 1 ? serials[0] : null;
   return serials[0] ?? null;
 }
 
@@ -212,17 +233,28 @@ export function savePick(dataDir, serial) {
   } catch { /* the in-memory pick still holds */ }
 }
 
-/** Whether `id` is an emulator serial this plugin could have offered. */
-export function isSerial(id) {
-  return typeof id === "string" && SERIAL_RE.test(id);
-}
-
 export function makeRun() {
   return (file, args, { binary = false } = {}) => new Promise((resolve) => {
     execFile(file, args, { timeout: EXEC_TIMEOUT_MS, maxBuffer: OUT_MAX, encoding: binary ? "buffer" : "utf8", windowsHide: true }, (err, stdout) => {
       resolve(err ? null : stdout);
     });
   });
+}
+
+const ADB_MISSING = "adb not found — set its path in this plugin's settings";
+const ADB_DEAF = "adb did not answer";
+
+/**
+ * The adb program and what `adb devices -l` says, for both the tile and the button: { failed } with a
+ * sentence when adb is not found or did not answer (that proves nothing about the emulators), else
+ * { adb, serials, attached }: the running emulators and how many devices adb lists at all.
+ */
+export async function listEmulators({ settings = {}, run, exists = existsSync, platform = process.platform, env = process.env } = {}) {
+  const adb = resolveAdb({ setting: settings.adb, env, platform }, exists);
+  if (!adb) return { failed: ADB_MISSING };
+  const listing = await run(adb, ["devices", "-l"]);
+  if (listing === null) return { failed: ADB_DEAF };
+  return { adb, serials: parseDevices(listing), attached: attachedCount(listing) };
 }
 
 const isPng = (b) => b && b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
@@ -235,18 +267,13 @@ const isPng = (b) => b && b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2]
  * @returns {Promise<{reading: object, status: {tone: string, text: string}, pickGone: boolean, shown: {serial: string, avd: string|null}|null}>}
  */
 export async function readTile({ settings = {}, dataDir, picked = null, run = makeRun(), exists = existsSync, platform = process.platform, env = process.env, now = Date.now(), ownPid = process.pid } = {}) {
-  const adb = resolveAdb({ setting: settings.adb, env, platform }, exists);
-  if (!adb) {
-    const note = "adb not found — set its path in this plugin's settings";
+  const list = await listEmulators({ settings, run, exists, platform, env });
+  if (list.failed) {
+    // Not "no emulator": a failed lookup proves nothing, and the pick is kept.
+    const note = list.failed === ADB_DEAF ? `${ADB_DEAF}.` : list.failed;
     return { reading: { lines: [{ text: note, tone: "warn" }], frame: null, note }, status: { tone: "warn", text: note }, pickGone: false, shown: null };
   }
-  const listing = await run(adb, ["devices", "-l"]);
-  if (listing === null) {
-    // A failed `adb devices` proves nothing: not "no emulator", and the pick is kept.
-    const note = "adb did not answer.";
-    return { reading: { lines: [{ text: note, tone: "warn" }], frame: null, note }, status: { tone: "warn", text: note }, pickGone: false, shown: null };
-  }
-  const serials = parseDevices(listing);
+  const { adb, serials, attached } = list;
   const pickGone = !!picked && !serials.includes(picked);
   const wanted = String(settings.serial ?? "").trim();
   const serial = pickSerial({ serials, picked: pickGone ? null : picked, wanted });
@@ -271,8 +298,8 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   if (fg) lines.push({ text: `Showing: ${fg.pkg}${fg.activity ? ` (${fg.activity})` : ""}` });
   // One ps table for both the running time and who uses this emulator (2.15 `users`).
   const rows = parsePs(await run("ps", ["-axo", "pid=,ppid=,etime=,command="]));
-  const running = rows.length ? formatRunning(runningSeconds(rows.map((r) => `${r.etime} ${r.cmd}`).join("\n"), avd, serial)) : null;
-  const users = deviceUsers(rows, { serial, avd, single: serials.length === 1 && attachedCount(listing) === 1, ownPid });
+  const running = formatRunning(runningSeconds(rows, avd, serial));
+  const users = deviceUsers(rows, { serial, avd, single: serials.length === 1 && attached === 1, ownPid });
   if (running) lines.push({ text: running });
   if (serials.length > 1 && !choices) lines.push({ text: `${serials.length} emulators running; showing ${serial}`, tone: "dim" });
 
@@ -309,11 +336,9 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
  * nothing is shut down. Answers { ok, message } in words, never throws.
  */
 export async function shutdownShown({ settings = {}, shown = undefined, picked = null, run = makeRun(), exists = existsSync, platform = process.platform, env = process.env } = {}) {
-  const adb = resolveAdb({ setting: settings.adb, env, platform }, exists);
-  if (!adb) return { ok: false, message: "adb not found — set its path in this plugin's settings. Nothing was shut down." };
-  const listing = await run(adb, ["devices", "-l"]);
-  if (listing === null) return { ok: false, message: "adb did not answer. Nothing was shut down." };
-  const serials = parseDevices(listing);
+  const list = await listEmulators({ settings, run, exists, platform, env });
+  if (list.failed) return { ok: false, message: `${list.failed}. Nothing was shut down.` };
+  const { adb, serials } = list;
   if (!serials.length) return { ok: true, message: "No Android emulator is running, so there is nothing to shut down." };
   const nameOf = (serial, avd) => (avd ? `${avd} (${serial})` : serial);
   let serial;
@@ -323,12 +348,9 @@ export async function shutdownShown({ settings = {}, shown = undefined, picked =
     serial = shown.serial;
   } else {
     const wanted = String(settings.serial ?? "").trim();
-    if (picked && serials.includes(picked)) serial = picked;
-    else if (wanted) {
-      if (!serials.includes(wanted)) return { ok: true, message: `${wanted} is not running. Nothing was shut down.` };
-      serial = wanted;
-    } else if (serials.length === 1) serial = serials[0];
-    else return { ok: false, message: `${serials.length} emulators are running and none is picked: open the tile, tap the one to shut down, then try again.` };
+    serial = pickSerial({ serials, picked, wanted, onlyOne: true });
+    if (!serial && wanted) return { ok: true, message: `${wanted} is not running. Nothing was shut down.` };
+    if (!serial) return { ok: false, message: `${serials.length} emulators are running and none is picked: open the tile, tap the one to shut down, then try again.` };
   }
   const avd = parseAvdName(await run(adb, ["-s", serial, "emu", "avd", "name"]));
   if (shown?.avd && avd !== shown.avd) {
