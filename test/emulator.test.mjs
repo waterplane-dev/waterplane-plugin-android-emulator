@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  adbCandidates, attachedCount, deviceUsers, isEmulatorProcess, listEmulators, parseListing, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
+  adbCandidates, attachedCount, deviceUsers, isEmulatorProcess, listEmulators, parseListing, parsePrograms, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
   pickSerial, readTile, resolveAdb, runningSeconds, savePick, shutdownShown, USERS_MAX,
 } from "../emulator.mjs";
 import { activate } from "../host.mjs";
@@ -73,7 +73,17 @@ test("one rule for \"the emulator itself\": running time and users agree, by the
   ];
   assert.equal(runningSeconds(rows, "a", "emulator-5554"), 599, "the wrapper does not make it two matches");
   assert.equal(runningSeconds([{ etime: "05:00", cmd: "/Users/J Doe/sdk/emulator/emulator -avd a -port 5554" }], "a", "emulator-5554"), null,
-    "known limit: an SDK path with a space hides the program, so no running time (never a wrong one)");
+    "without the program column, an SDK path with a space hides the program: no running time (never a wrong one)");
+  assert.equal(runningSeconds([{ etime: "05:00", cmd: "/Users/J Doe/sdk/emulator/emulator -avd a -port 5554", exe: "/Users/J Doe/sdk/emulator/emulator" }], "a", "emulator-5554"), 300,
+    "with it (ps comm), the program is known whatever its path");
+  assert.equal(isEmulatorProcess({ cmd: "/sdk/emulator/emulator -avd a", exe: "/bin/bash" }), false, "the program column wins over the command line");
+  assert.equal(isEmulatorProcess({ cmd: "x", exe: "qemu-system-aar" }), true, "Linux cuts comm at 15 characters; still the emulator");
+  const spaced = "/Users/J Doe/sdk/emulator/emulator -avd a -port 5554 -s emulator-5554";
+  assert.deepEqual(deviceUsers([{ pid: 13, ppid: 1, cmd: spaced, exe: "/Users/J Doe/sdk/emulator/emulator" }], { serial: "emulator-5554", ownPid: 900 }), [],
+    "users: the program column keeps the emulator out, whatever its path");
+  assert.deepEqual(deviceUsers([{ pid: 13, ppid: 1, cmd: spaced }], { serial: "emulator-5554", ownPid: 900 }), [{ pid: 13 }], "(without it, the space hides it)");
+  const adbServer = { pid: 14, ppid: 1, cmd: "/Users/J Doe/sdk/platform-tools/adb -s emulator-5554 fork-server server", exe: "/Users/J Doe/sdk/platform-tools/adb" };
+  assert.deepEqual(deviceUsers([adbServer], { serial: "emulator-5554", ownPid: 900 }), [], "a host-only adb is known by its program too");
   assert.deepEqual(deviceUsers([{ pid: 12, ppid: 1, etime: "01:00", cmd: "/opt/sdk/emulator/emulator -avd a -s emulator-5554" }], { serial: "emulator-5554", ownPid: 900 }), [], "the emulator is never its own user");
 });
 
@@ -200,6 +210,7 @@ test("readTile: two emulators, dim line, PNG passthrough off macOS", async () =>
     if (j.endsWith("emu avd name")) return "wp_p8pro_1\nOK\n";
     if (j.endsWith("getprop ro.product.model")) return "Pixel\n";
     if (j.endsWith("dumpsys activity activities")) return "ResumedActivity: ActivityRecord{1 u0 com.a.b/.Main t3}";
+    if (f === "ps" && j === "-axo pid=,comm=") return null;
     if (f === "ps") { assert.equal(j, "-axo pid=,ppid=,etime=,command="); return psTable(PS_ROWS); }
     if (j.endsWith("screencap -p")) return png;
     return null;
@@ -287,6 +298,7 @@ test("readTile: users from the same ps table; one emulator alone lets a bare cli
     const j = a.join(" ");
     if (j === "devices -l") return devices;
     if (j.endsWith("emu avd name")) return "Pixel_7\nOK\n";
+    if (f === "ps" && j === "-axo pid=,comm=") return null;
     if (f === "ps") return table;
     if (j.endsWith("screencap -p")) return png;
     return null;
@@ -458,4 +470,23 @@ test("frames: two overlapping readings on macOS each get their own screen, and l
     assert.equal(a.reading.frame.mime, "image/jpeg");
     assert.deepEqual(readdirSync(dataDir), [], "no frame files are left in the plugin's folder");
   } finally { rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test("programs: pid to program path from ps comm, spaces and all; the tile reads it beside the command table", async () => {
+  const comm = "    11 /Users/J Doe/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64\n  1621 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome Helper (Aperitif)\n junk\n";
+  const programs = parsePrograms(comm);
+  assert.equal(programs.get(11), "/Users/J Doe/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64");
+  assert.equal(programs.get(1621), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome Helper (Aperitif)");
+  assert.equal(programs.size, 2);
+  assert.equal(parsePrograms(null).size, 0);
+  const table = psTable([[11, 1, "03:00", "/Users/J Doe/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd Pixel_7 -port 5554"]]);
+  const run = async (f, a) => {
+    const j = a.join(" ");
+    if (j === "devices -l") return "List of devices attached\nemulator-5554 device\n";
+    if (j.endsWith("emu avd name")) return "Pixel_7\nOK\n";
+    if (f === "ps") return j === "-axo pid=,comm=" ? comm : table;
+    return null;
+  };
+  const r = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, platform: "linux", run });
+  assert.ok(r.reading.lines.some((l) => l.text === "Running for 3 min"), "an SDK path with a space still gives the running time");
 });

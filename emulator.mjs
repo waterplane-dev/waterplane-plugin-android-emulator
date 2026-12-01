@@ -36,9 +36,18 @@ export function isSerial(id) {
   return typeof id === "string" && SERIAL_RE.test(id);
 }
 
-/** Whether a ps command line is the emulator itself: its program (first word) is the launcher or its qemu. */
-export function isEmulatorProcess(cmd) {
-  return EMULATOR_EXE.test(basename(String(cmd ?? "").trim().split(/\s+/)[0] ?? ""));
+/**
+ * Whether a ps row is the emulator itself: its program is the launcher or its qemu. The program is the
+ * row's `exe` (ps comm, `parsePrograms`) when known, else the command line's first word — which an
+ * install path with a space hides. Takes a row ({ cmd, exe? }) or a bare command line.
+ */
+export function isEmulatorProcess(row) {
+  return EMULATOR_EXE.test(programOf(typeof row === "string" ? { cmd: row } : row));
+}
+
+/** A ps row's program name: from `exe` (ps comm) when known, else the command line's first word. */
+function programOf(r) {
+  return basename(r?.exe ?? String(r?.cmd ?? "").trim().split(/\s+/)[0] ?? "");
 }
 
 /**
@@ -92,8 +101,9 @@ export function parseEtime(s) {
 export function runningSeconds(rows, avd, serial) {
   const port = SERIAL_RE.exec(serial ?? "")?.[1];
   const hits = [];
-  for (const { etime, cmd } of rows ?? []) {
-    if (!isEmulatorProcess(cmd)) continue;
+  for (const row of rows ?? []) {
+    const { etime, cmd } = row;
+    if (!isEmulatorProcess(row)) continue;
     const byAvd = avd && new RegExp(`(?:^|\\s)-avd\\s+${avd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`).test(cmd);
     const byPort = port && new RegExp(`(?:^|\\s)-ports?\\s+${port}(?:[,\\s]|$)`).test(cmd);
     if (byAvd || byPort) hits.push(parseEtime(etime));
@@ -111,6 +121,19 @@ export function parsePs(text) {
   for (const raw of String(text ?? "").split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*$/.exec(raw);
     if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), etime: m[3], cmd: m[4] });
+  }
+  return out;
+}
+
+/**
+ * pid → program path from `ps -axo pid=,comm=`: on macOS the full path, spaces and all (it is the only
+ * column after the pid, so it parses whole); on Linux the program's name.
+ */
+export function parsePrograms(text) {
+  const out = new Map();
+  for (const raw of String(text ?? "").split("\n")) {
+    const m = /^\s*(\d+)\s+(.*\S)\s*$/.exec(raw);
+    if (m) out.set(Number(m[1]), m[2]);
   }
   return out;
 }
@@ -175,8 +198,8 @@ export function deviceUsers(rows, { serial, avd = null, single = false, ownPid =
   for (const r of rows ?? []) {
     if (!Number.isInteger(r.pid) || r.pid <= 1 || r.pid === ownPid || r.ppid === ownPid) continue;
     const tok = String(r.cmd ?? "").split(/\s+/).filter(Boolean);
-    const exe = basename(tok[0] ?? "");
-    if (isEmulatorProcess(r.cmd)) continue;
+    const exe = programOf(r);
+    if (EMULATOR_EXE.test(exe)) continue;
     if (exe === "adb" && tok.some((t) => ADB_HOST_ONLY.has(t))) continue;
     const named = namedDevices(tok);
     const uses = named.length ? named.some((v) => v === serial || (!!avd && v === avd)) : single && isBareClient(tok);
@@ -297,7 +320,10 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   const fg = parseForeground(await run(adb, ["-s", serial, "shell", "dumpsys", "activity", "activities"]));
   if (fg) lines.push({ text: `Showing: ${fg.pkg}${fg.activity ? ` (${fg.activity})` : ""}` });
   // One ps table for both the running time and who uses this emulator (2.15 `users`).
-  const rows = parsePs(await run("ps", ["-axo", "pid=,ppid=,etime=,command="]));
+  // The program column is read on its own: on macOS it is a full path that may hold spaces.
+  const programs = parsePrograms(await run("ps", ["-axo", "pid=,comm="]));
+  const rows = parsePs(await run("ps", ["-axo", "pid=,ppid=,etime=,command="]))
+    .map((r) => (programs.has(r.pid) ? { ...r, exe: programs.get(r.pid) } : r));
   const running = formatRunning(runningSeconds(rows, avd, serial));
   const users = deviceUsers(rows, { serial, avd, single: serials.length === 1 && attached === 1, ownPid });
   if (running) lines.push({ text: running });
