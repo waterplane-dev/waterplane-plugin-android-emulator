@@ -1,5 +1,5 @@
 /**
- * Android emulator tile — shows a running emulator's screen on waterplane's main phone view.
+ * Android emulator tile — shows a running emulator's screen on a repo's card in waterplane.
  * READ-ONLY: it only runs `screencap`, `dumpsys`, `getprop` and `emu avd name` through adb;
  * it never sends input and never grabs the desktop screen.
  *

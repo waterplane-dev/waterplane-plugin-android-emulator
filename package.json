@@ -1,7 +1,7 @@
 {
   "name": "waterplane-plugin-android-emulator",
   "version": "1.0.0",
-  "description": "Android emulator tile — shows a running emulator's screen on waterplane's main phone view, read-only. A waterplane plugin (see README.md).",
+  "description": "Android emulator tile — shows a running emulator's screen on a repo's card in waterplane, read-only. A waterplane plugin (see README.md).",
   "type": "module",
   "private": true,
   "main": "host.mjs",

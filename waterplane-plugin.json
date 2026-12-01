@@ -3,10 +3,11 @@
   "name": "Android emulator",
   "version": "1.0.0",
   "apiVersion": "2.13",
-  "description": "A picture tile on the main phone view showing a running Android emulator's screen, read through adb (screencap), with its name, the app in front and how long it has been running. Read-only: no buttons, no input to the emulator.",
-  "summary": "Shows a running Android emulator's screen as a tile on the main view.",
+  "description": "A picture tile on a repo's card on Home, switched on per repo, showing a running Android emulator's screen, read through adb (screencap), with its name, the app in front and how long it has been running. Read-only: no buttons, no input to the emulator.",
+  "summary": "Shows a running Android emulator's screen as a tile on a repo's card.",
   "places": [
-    "Main view: a tile with the emulator screen and a few facts",
+    "Repo card on Home: a tile with the emulator screen and a few facts",
+    "Repo ⋯ › set up this repo › Simulators: show it on that repo's card",
     "Settings: the adb program and which emulator to show"
   ],
   "settings": [

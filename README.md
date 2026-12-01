@@ -1,9 +1,9 @@
 # Android emulator
 
-This puts a picture of a running Android emulator's screen on waterplane's main view on the phone. Under the picture it says which emulator it is, which app is in front and how long the emulator has been running. It only looks: there are no buttons and nothing is sent to the emulator. It never takes a picture of your desktop screen. The latest picture is kept in this plugin's own folder and overwritten each time; nothing goes into a repo.
+This puts a picture of a running Android emulator's screen on a repo's card on waterplane's Home screen. Under the picture it says which emulator it is, which app is in front and how long the emulator has been running. It only looks: there are no buttons and nothing is sent to the emulator. It never takes a picture of your desktop screen. The latest picture is kept in this plugin's own folder and overwritten each time; nothing goes into a repo.
 
 ## Where to find it
-- **Main view** — a tile called "Android emulator". Tap the picture to enlarge it, use its refresh button, or switch on the tile's 2-second auto-update.
+- **Repo card on Home** — a tile called "Android emulator", on the cards of the repos you switch it on for: in this plugin's card in Settings › Plugins, or in the repo's ⋯ › set up this repo › Simulators. Off for every repo until you do. Tap the picture to enlarge it, use its refresh button, or switch on the tile's 2-second auto-update.
 - **Settings, Plugins, Android emulator** — the status line says which emulator is shown, or that none is running or adb was not found.
 
 ## Settings
