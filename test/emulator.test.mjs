@@ -404,3 +404,33 @@ test("listEmulators: the tile and the button read adb the same way, and a failur
   assert.equal(tile.reading.note, "adb did not answer.");
   assert.equal(button.message, "adb did not answer. Nothing was shut down.");
 });
+
+test("host: the tile's pick survives a restart, is kept when adb does not answer, and is forgotten (in memory and on disk) once adb answers without it", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "emu-pick-life-"));
+  const start = (listing) => {
+    const box = { devices: listing }, base = killAdb(), reg = {};
+    const run = async (f, a) => (a.join(" ") === "devices -l" ? box.devices : base.run(f, a));
+    activate({ dataDir, settings: () => ({ adb: "/x/adb" }), setStatus: () => {},
+      tile: (d) => { reg.tile = d; return () => {}; }, on: (ev, fn) => { reg[ev] = fn; return () => {}; } },
+    { run, exists: () => true });
+    return { reg, box };
+  };
+  const onDisk = () => loadPick(dataDir);
+  try {
+    const first = start(DEVICES);
+    await first.reg.tile.choose("emulator-5558");
+    const again = start(DEVICES);
+    assert.equal((await again.reg.tile.read()).chosen, "emulator-5558", "a new activate() reads the kept pick (the default would be emulator-5554)");
+    again.box.devices = null;
+    const blind = await again.reg.tile.read();
+    assert.equal(blind.note, "adb did not answer.");
+    assert.equal(onDisk(), "emulator-5558", "a failed adb devices proves nothing: kept on disk");
+    again.box.devices = DEVICES;
+    assert.equal((await again.reg.tile.read()).chosen, "emulator-5558", "and kept in memory");
+    again.box.devices = "List of devices attached\nemulator-5554 device\nemulator-5556 device\n";
+    await again.reg.tile.read();
+    assert.equal(onDisk(), null, "adb answered without it: forgotten on disk");
+    again.box.devices = DEVICES;
+    assert.equal((await again.reg.tile.read()).chosen, "emulator-5554", "and in memory: when emulator-5558 is back, the default rules again");
+  } finally { rmSync(dataDir, { recursive: true, force: true }); }
+});
