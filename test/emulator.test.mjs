@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  adbCandidates, attachedCount, deviceUsers, failure, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
+  adbCandidates, attachedCount, deviceUsers, failure, instanceOf, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
   pickSerial, readTile, resolveAdb, runningSeconds, savePick, shutdownShown, USERS_MAX,
 } from "../emulator.mjs";
 import { activate } from "../host.mjs";
@@ -306,7 +306,7 @@ test("readTile: users from the same ps table; one emulator alone lets a bare cli
   const base = { settings: { adb: "/x/adb" }, exists: () => true, platform: "linux", ownPid: HOST };
   const alone = await readTile({ ...base, run: run("List of devices attached\nemulator-5554 device product:x\n") });
   assert.deepEqual(alone.reading.users, [{ pid: 60 }, { pid: 61 }]);
-  assert.deepEqual(alone.shown, { serial: "emulator-5554", avd: "Pixel_7" });
+  assert.deepEqual(alone.shown, { serial: "emulator-5554", avd: "Pixel_7", instance: null }, "with the name known, no instance is kept");
   assert.ok(alone.reading.lines.some((l) => l.text === "Running for 3 min"));
   const withPhone = await readTile({ ...base, run: run("List of devices attached\nemulator-5554 device product:x\nR5CT1234 device usb:1\n") });
   assert.deepEqual(withPhone.reading.users, [{ pid: 61 }], "a USB phone beside it: only the one naming the serial");
@@ -526,4 +526,77 @@ test("the reason reaches the tile and the button; a reason-less failure reads as
   const r = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, platform: "linux", run: blind });
   assert.equal(r.reading.note, "The emulator's screen could not be read (adb: timed out after 6 s).");
   assert.deepEqual(r.reading.lines, [{ text: "emulator-5554" }], "failed side reads give no lines, never \"[object Object]\"");
+});
+
+/** A fake host whose emulator-5554 has no readable name; ps shows its qemu as `pid` (null = ps fails). */
+function namelessAdb(pid) {
+  const calls = [];
+  const run = async (f, a) => {
+    const j = a.join(" ");
+    calls.push(`${f} ${j}`);
+    if (j === "devices -l") return "List of devices attached\nemulator-5554 device\n";
+    if (f === "ps" && pid === null) return new RunFailed("exited with 1");
+    if (f === "ps" && j === "-axo pid=,comm=") return `${String(pid).padStart(6)} /sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64\n  9000 /bin/zsh\n`;
+    if (f === "ps") return psTable([[pid, 1, "10:00", "/sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64 -avd Unnamed -port 5554"], [9000, 1, "10:00", "-zsh"]]);
+    if (j === "-s emulator-5554 emu kill") return "OK: killing emulator, bye bye\nOK\n";
+    return new RunFailed("exited with 1");
+  };
+  return { run, kills: () => calls.filter((c) => c.endsWith("emu kill")), calls };
+}
+
+test("reuse guard without a name: the reading keeps the emulator's host pids, and the button kills only that run of it", async () => {
+  const first = namelessAdb(811);
+  const read = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, platform: "linux", run: first.run });
+  assert.deepEqual(read.shown, { serial: "emulator-5554", avd: null, instance: "811" });
+  const same = namelessAdb(811);
+  assert.deepEqual(await shutdownShown({ ...SD, shown: read.shown, run: same.run }), { ok: true, message: "Shutting down emulator-5554." });
+  assert.deepEqual(same.kills(), ["/x/adb -s emulator-5554 emu kill"]);
+  const restarted = namelessAdb(977);
+  assert.deepEqual(await shutdownShown({ ...SD, shown: read.shown, run: restarted.run }),
+    { ok: false, message: "emulator-5554 is not the emulator the tile showed (it has restarted since). Nothing was shut down: refresh the tile and try again." });
+  assert.deepEqual(restarted.kills(), []);
+  const unsure = namelessAdb(null);
+  assert.deepEqual(await shutdownShown({ ...SD, shown: read.shown, run: unsure.run }),
+    { ok: false, message: "Could not confirm emulator-5554 is still the emulator shown. Nothing was shut down." });
+  assert.deepEqual(unsure.kills(), []);
+});
+
+test("reuse guard without a name or host pids: the button refuses, never guesses; with the name known, no extra ps at the button", async () => {
+  const blind = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, platform: "linux", run: namelessAdb(null).run });
+  assert.deepEqual(blind.shown, { serial: "emulator-5554", avd: null, instance: null });
+  const a = namelessAdb(811);
+  assert.deepEqual(await shutdownShown({ ...SD, shown: blind.shown, run: a.run }),
+    { ok: false, message: "Could not tell which emulator emulator-5554 was when the tile read it. Nothing was shut down: refresh the tile and try again." });
+  assert.deepEqual(a.kills(), []);
+  const legacy = namelessAdb(811);
+  assert.deepEqual(await shutdownShown({ ...SD, shown: { serial: "emulator-5554", avd: null }, run: legacy.run }),
+    { ok: false, message: "Could not tell which emulator emulator-5554 was when the tile read it. Nothing was shut down: refresh the tile and try again." }, "a shown without an instance key is no identity either");
+  const named = killAdb();
+  await shutdownShown({ ...SD, shown: { serial: "emulator-5554", avd: "Pixel_7", instance: null }, run: named.run });
+  assert.equal(named.calls.some((c) => c.startsWith("-axo")), false, "the name is enough: ps is not read");
+  assert.deepEqual(named.kills(), ["-s emulator-5554 emu kill"]);
+});
+
+test("instanceOf: the launcher and its qemu together are one run; a program column that hides it at the button refuses, never kills", async () => {
+  const rows = [
+    { pid: 812, ppid: 811, etime: "10:00", cmd: "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd X -port 5554" },
+    { pid: 811, ppid: 1, etime: "10:00", cmd: "/sdk/emulator/emulator -avd X -port 5554" },
+    { pid: 900, ppid: 1, etime: "10:00", cmd: "/sdk/emulator/emulator -avd Y -port 5556" },
+  ];
+  assert.equal(instanceOf(rows, "emulator-5554"), "811,812", "sorted pids of every process of that run");
+  assert.equal(instanceOf(rows, "emulator-5558"), null);
+  // Shown with an SDK path holding a space (known through ps comm); at the button ps comm fails, so it is not found.
+  const spaced = "/Users/J Doe/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -avd X -port 5554";
+  const kills = [];
+  const run = async (f, a) => {
+    const j = a.join(" ");
+    if (j === "devices -l") return "List of devices attached\nemulator-5554 device\n";
+    if (f === "ps" && j === "-axo pid=,comm=") return new RunFailed("exited with 1");
+    if (f === "ps") return psTable([[812, 1, "10:00", spaced]]);
+    if (j.endsWith("emu kill")) { kills.push(j); return "OK\n"; }
+    return new RunFailed("exited with 1");
+  };
+  assert.equal((await shutdownShown({ ...SD, shown: { serial: "emulator-5554", avd: null, instance: "812" }, run })).message,
+    "Could not confirm emulator-5554 is still the emulator shown. Nothing was shut down.");
+  assert.deepEqual(kills, []);
 });

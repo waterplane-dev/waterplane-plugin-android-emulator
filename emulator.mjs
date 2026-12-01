@@ -99,17 +99,31 @@ export function parseEtime(s) {
  * `-port <n>` for the serial. Anything else is null — never a guess.
  */
 export function runningSeconds(rows, avd, serial) {
+  const hits = emulatorRows(rows, avd, serial);
+  if (hits.length !== 1) return null;
+  return parseEtime(hits[0].etime);
+}
+
+/** The ps rows that are the emulator for `avd` / `serial`: the emulator's program with `-avd <name>` or `-port <n>`. */
+export function emulatorRows(rows, avd, serial) {
   const port = SERIAL_RE.exec(serial ?? "")?.[1];
-  const hits = [];
-  for (const row of rows ?? []) {
-    const { etime, cmd } = row;
-    if (!isEmulatorProcess(row)) continue;
+  return (rows ?? []).filter((row) => {
+    if (!isEmulatorProcess(row)) return false;
+    const cmd = String(row.cmd ?? "");
     const byAvd = avd && new RegExp(`(?:^|\\s)-avd\\s+${avd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`).test(cmd);
     const byPort = port && new RegExp(`(?:^|\\s)-ports?\\s+${port}(?:[,\\s]|$)`).test(cmd);
-    if (byAvd || byPort) hits.push(parseEtime(etime));
-  }
-  if (hits.length !== 1 || hits[0] == null) return null;
-  return hits[0];
+    return !!(byAvd || byPort);
+  });
+}
+
+/**
+ * Which run of the emulator on `serial` this is: the host pids of its processes (by its port), e.g. "811,812",
+ * or null when none is found. A restart — even from a quickboot snapshot, which restores the guest's own
+ * state — always gets new pids, so this tells the emulator shown from a later one on the same serial.
+ */
+export function instanceOf(rows, serial) {
+  const pids = emulatorRows(rows, null, serial).map((r) => r.pid).filter(Number.isInteger).sort((a, b) => a - b);
+  return pids.length ? pids.join(",") : null;
 }
 
 /**
@@ -311,14 +325,24 @@ export async function listEmulators({ settings = {}, run, exists = existsSync, p
   return { adb, serials: parseDevices(listing), attached: attachedCount(listing) };
 }
 
+/**
+ * The host's process table: rows of `parsePs`, each with its program path (`exe`) where ps comm gave one.
+ * The program column is read on its own: on macOS it is a full path that may hold spaces. [] when ps fails.
+ */
+export async function readPs(run) {
+  const programs = parsePrograms(answerOf(await run("ps", ["-axo", "pid=,comm="])));
+  return parsePs(answerOf(await run("ps", ["-axo", "pid=,ppid=,etime=,command="])))
+    .map((r) => (programs.has(r.pid) ? { ...r, exe: programs.get(r.pid) } : r));
+}
+
 const isPng = (b) => b && b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
 
 /**
  * One reading. `deps`: { run, exists, readFile, dataDir, picked, platform, env, now, ownPid }. `picked` is the
  * serial a person chose on the tile; `pickGone` in the answer says the listing answered without it (forget
- * it). `shown` is the emulator the reading shows ({ serial, avd }), or null: what the shut-down button acts
+ * it). `shown` is the emulator the reading shows ({ serial, avd, instance }: host pids only when the name is unknown), or null: what the shut-down button acts
  * on. Ordinary states (no adb, no emulator) answer with a note, never throw.
- * @returns {Promise<{reading: object, status: {tone: string, text: string}, pickGone: boolean, shown: {serial: string, avd: string|null}|null}>}
+ * @returns {Promise<{reading: object, status: {tone: string, text: string}, pickGone: boolean, shown: {serial: string, avd: string|null, instance: string|null}|null}>}
  */
 export async function readTile({ settings = {}, dataDir, picked = null, run = makeRun(), exists = existsSync, platform = process.platform, env = process.env, now = Date.now(), ownPid = process.pid } = {}) {
   const list = await listEmulators({ settings, run, exists, platform, env });
@@ -351,10 +375,9 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   const fg = parseForeground(answerOf(await run(adb, ["-s", serial, "shell", "dumpsys", "activity", "activities"])));
   if (fg) lines.push({ text: `Showing: ${fg.pkg}${fg.activity ? ` (${fg.activity})` : ""}` });
   // One ps table for both the running time and who uses this emulator (2.15 `users`).
-  // The program column is read on its own: on macOS it is a full path that may hold spaces.
-  const programs = parsePrograms(answerOf(await run("ps", ["-axo", "pid=,comm="])));
-  const rows = parsePs(answerOf(await run("ps", ["-axo", "pid=,ppid=,etime=,command="])))
-    .map((r) => (programs.has(r.pid) ? { ...r, exe: programs.get(r.pid) } : r));
+  const rows = await readPs(run);
+  // Without a name, the emulator's host pids are what lets the button tell it from a later one on the same serial.
+  const instance = avd ? null : instanceOf(rows, serial);
   const running = formatRunning(runningSeconds(rows, avd, serial));
   const users = deviceUsers(rows, { serial, avd, single: serials.length === 1 && attached === 1, ownPid });
   if (running) lines.push({ text: running });
@@ -385,15 +408,15 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   if (note) out.note = note;
   if (choices) { out.choices = choices; out.chosen = serial; }
   if (users.length) out.users = users;
-  return { reading: out, status: note ? { tone: "warn", text: note } : { tone: "ok", text: `Showing ${serial}${avd ? ` (${avd})` : ""}.` }, pickGone, shown: { serial, avd: avd ?? null } };
+  return { reading: out, status: note ? { tone: "warn", text: note } : { tone: "ok", text: `Showing ${serial}${avd ? ` (${avd})` : ""}.` }, pickGone, shown: { serial, avd: avd ?? null, instance } };
 }
 
 /**
  * The one button, `shutdown`: `adb -s <serial> emu kill` on the emulator the tile shows. `shown` is what
  * the last reading showed ({ serial, avd }), null when it showed none; with no reading yet (undefined),
  * the one picked on the tile or in Settings, else the only one running. Serials are reused
- * (emulator-5554 is the first port), so the AVD name is read again and must still be the one shown, or
- * nothing is shut down. Answers { ok, message } in words, never throws.
+ * (emulator-5554 is the first port), so the AVD name — or, without one, the emulator's host pids — is read again and
+ * must still be the one shown; with neither known, nothing is shut down. Answers { ok, message } in words, never throws.
  */
 export async function shutdownShown({ settings = {}, shown = undefined, picked = null, run = makeRun(), exists = existsSync, platform = process.platform, env = process.env } = {}) {
   const list = await listEmulators({ settings, run, exists, platform, env });
@@ -413,10 +436,20 @@ export async function shutdownShown({ settings = {}, shown = undefined, picked =
     if (!serial) return { ok: false, message: `${serials.length} emulators are running and none is picked: open the tile, tap the one to shut down, then try again.` };
   }
   const avd = parseAvdName(answerOf(await run(adb, ["-s", serial, "emu", "avd", "name"])));
-  if (shown?.avd && avd !== shown.avd) {
-    return { ok: false, message: avd
-      ? `${serial} now runs ${avd}, not ${shown.avd} as shown. Nothing was shut down: refresh the tile and try again.`
-      : `Could not confirm ${serial} is still ${shown.avd}. Nothing was shut down.` };
+  // Serials are reused: the one shown must still be the same emulator, by its name, else by its host pids,
+  // and with neither known there is nothing to confirm it by.
+  if (shown?.serial) {
+    if (shown.avd) {
+      if (avd !== shown.avd) return { ok: false, message: avd
+        ? `${serial} now runs ${avd}, not ${shown.avd} as shown. Nothing was shut down: refresh the tile and try again.`
+        : `Could not confirm ${serial} is still ${shown.avd}. Nothing was shut down.` };
+    } else if (shown.instance) {
+      const now = instanceOf(await readPs(run), serial);
+      if (!now) return { ok: false, message: `Could not confirm ${serial} is still the emulator shown. Nothing was shut down.` };
+      if (now !== shown.instance) return { ok: false, message: `${serial} is not the emulator the tile showed (it has restarted since). Nothing was shut down: refresh the tile and try again.` };
+    } else {
+      return { ok: false, message: `Could not tell which emulator ${serial} was when the tile read it. Nothing was shut down: refresh the tile and try again.` };
+    }
   }
   const said = await run(adb, ["-s", serial, "emu", "kill"]);
   const why = failure(said);
