@@ -3,11 +3,12 @@
   "name": "Android emulator",
   "version": "1.0.0",
   "apiVersion": "2.13",
-  "description": "A picture tile on a repo's card on Home, switched on per repo, showing a running Android emulator's screen, read through adb (screencap), with its name, the app in front and how long it has been running. Read-only: nothing is sent to the emulator; when several run, a row on the tile picks which one it shows.",
-  "summary": "Shows a running Android emulator's screen as a tile on a repo's card.",
+  "description": "A picture tile on a repo's card on Home, switched on per repo, showing a running Android emulator's screen, read through adb (screencap), with its name, the app in front, how long it has been running and which session uses it. It never sends input; one button: shut down the emulator shown. When several run, a row on the tile picks which one it shows.",
+  "summary": "Shows a running Android emulator's screen as a tile on a repo's card, with a shut-down button.",
   "places": [
     "Repo card on Home: a tile with the emulator screen and a few facts",
     "The tile, when several emulators run: tap one to show it",
+    "The enlarged picture and Settings: one button, shut down this emulator",
     "Repo ⋯ › set up this repo › Simulators: show it on that repo's card",
     "Settings: the adb program and which emulator to show"
   ],
@@ -27,6 +28,15 @@
       "note": "Optional. An emulator's serial such as emulator-5554. Empty = the first running emulator. One picked on the tile wins while it runs. Only emulators are shown, never a USB phone.",
       "default": "",
       "placeholder": "emulator-5554"
+    }
+  ],
+  "actions": [
+    {
+      "id": "shutdown",
+      "label": "Shut down this emulator",
+      "note": "Closes the emulator the tile shows (adb emu kill). Unsaved app state is lost.",
+      "scope": "global",
+      "confirm": "Shut down the emulator shown? Unsaved app state is lost."
     }
   ]
 }
