@@ -256,10 +256,40 @@ export function savePick(dataDir, serial) {
   } catch { /* the in-memory pick still holds */ }
 }
 
-export function makeRun() {
+/** A command that did not answer, and why in a few words ("timed out after 6 s"). */
+export class RunFailed {
+  constructor(why) { this.why = why; }
+}
+
+/**
+ * Why a `run` result is a failure: null when it is an answer, the reason when it is a RunFailed, "" for a
+ * bare null (no reason known). The one test for "did this command answer".
+ */
+export function failure(x) {
+  if (x instanceof RunFailed) return x.why;
+  return x === null || x === undefined ? "" : null;
+}
+
+/** A `run` result as the parsers take it: the answer, or null. */
+const answerOf = (x) => (failure(x) === null ? x : null);
+/** " (why)" after a sentence, or nothing when no reason is known. */
+const because = (why, lead = "") => (why ? ` (${lead}${why})` : "");
+
+function reasonOf(err, stderr, timeoutMs) {
+  if (err.code === "ENOENT") return "could not be started";
+  if (err.code === "EACCES") return "is not allowed to run";
+  if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return "answered too much";
+  if (err.killed) return timeoutMs < 1000 ? `timed out after ${timeoutMs} ms` : `timed out after ${Math.round(timeoutMs / 1000)} s`;
+  const how = typeof err.code === "number" ? `exited with ${err.code}` : err.signal ? `stopped by ${err.signal}` : "failed";
+  const line = String(stderr ?? "").split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+  return line ? `${how}: ${line.slice(0, 120)}` : how;
+}
+
+/** Runs a program: resolves to its output, or a RunFailed saying why. Never rejects. */
+export function makeRun({ timeoutMs = EXEC_TIMEOUT_MS } = {}) {
   return (file, args, { binary = false } = {}) => new Promise((resolve) => {
-    execFile(file, args, { timeout: EXEC_TIMEOUT_MS, maxBuffer: OUT_MAX, encoding: binary ? "buffer" : "utf8", windowsHide: true }, (err, stdout) => {
-      resolve(err ? null : stdout);
+    execFile(file, args, { timeout: timeoutMs, maxBuffer: OUT_MAX, encoding: binary ? "buffer" : "utf8", windowsHide: true }, (err, stdout, stderr) => {
+      resolve(err ? new RunFailed(reasonOf(err, stderr, timeoutMs)) : stdout);
     });
   });
 }
@@ -276,7 +306,8 @@ export async function listEmulators({ settings = {}, run, exists = existsSync, p
   const adb = resolveAdb({ setting: settings.adb, env, platform }, exists);
   if (!adb) return { failed: ADB_MISSING };
   const listing = await run(adb, ["devices", "-l"]);
-  if (listing === null) return { failed: ADB_DEAF };
+  const why = failure(listing);
+  if (why !== null) return { failed: `${ADB_DEAF}${because(why)}` };
   return { adb, serials: parseDevices(listing), attached: attachedCount(listing) };
 }
 
@@ -293,7 +324,7 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   const list = await listEmulators({ settings, run, exists, platform, env });
   if (list.failed) {
     // Not "no emulator": a failed lookup proves nothing, and the pick is kept.
-    const note = list.failed === ADB_DEAF ? `${ADB_DEAF}.` : list.failed;
+    const note = list.failed === ADB_MISSING ? list.failed : `${list.failed}.`;
     return { reading: { lines: [{ text: note, tone: "warn" }], frame: null, note }, status: { tone: "warn", text: note }, pickGone: false, shown: null };
   }
   const { adb, serials, attached } = list;
@@ -303,7 +334,7 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   // One choice per running emulator, labelled by its AVD name (else its serial), when there are 2 or more.
   const names = new Map();
   if (serials.length >= 2) {
-    for (const s of serials.slice(0, CHOICES_MAX)) names.set(s, parseAvdName(await run(adb, ["-s", s, "emu", "avd", "name"])));
+    for (const s of serials.slice(0, CHOICES_MAX)) names.set(s, parseAvdName(answerOf(await run(adb, ["-s", s, "emu", "avd", "name"]))));
   }
   const choices = serials.length >= 2 ? serials.slice(0, CHOICES_MAX).map((id) => ({ id, label: names.get(id) ?? id })) : null;
   if (!serial) {
@@ -311,18 +342,18 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
     return { reading: { lines: [], frame: null, note, ...(choices ? { choices } : {}) }, status: { tone: "ok", text: note }, pickGone, shown: null };
   }
   const lines = [];
-  const avd = names.has(serial) ? names.get(serial) : parseAvdName(await run(adb, ["-s", serial, "emu", "avd", "name"]));
-  const model = String((await run(adb, ["-s", serial, "shell", "getprop", "ro.product.model"])) ?? "").trim();
+  const avd = names.has(serial) ? names.get(serial) : parseAvdName(answerOf(await run(adb, ["-s", serial, "emu", "avd", "name"])));
+  const model = String(answerOf(await run(adb, ["-s", serial, "shell", "getprop", "ro.product.model"])) ?? "").trim();
   // With choices offered, the chip row already names the one shown: the head is the model alone and the
   // "N emulators running" line is left out (it said what the row shows).
   const head = (choices ? [model] : [avd ?? serial, model]).filter(Boolean).join(" · ");
   if (head) lines.push({ text: head });
-  const fg = parseForeground(await run(adb, ["-s", serial, "shell", "dumpsys", "activity", "activities"]));
+  const fg = parseForeground(answerOf(await run(adb, ["-s", serial, "shell", "dumpsys", "activity", "activities"])));
   if (fg) lines.push({ text: `Showing: ${fg.pkg}${fg.activity ? ` (${fg.activity})` : ""}` });
   // One ps table for both the running time and who uses this emulator (2.15 `users`).
   // The program column is read on its own: on macOS it is a full path that may hold spaces.
-  const programs = parsePrograms(await run("ps", ["-axo", "pid=,comm="]));
-  const rows = parsePs(await run("ps", ["-axo", "pid=,ppid=,etime=,command="]))
+  const programs = parsePrograms(answerOf(await run("ps", ["-axo", "pid=,comm="])));
+  const rows = parsePs(answerOf(await run("ps", ["-axo", "pid=,ppid=,etime=,command="])))
     .map((r) => (programs.has(r.pid) ? { ...r, exe: programs.get(r.pid) } : r));
   const running = formatRunning(runningSeconds(rows, avd, serial));
   const users = deviceUsers(rows, { serial, avd, single: serials.length === 1 && attached === 1, ownPid });
@@ -330,8 +361,9 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   if (serials.length > 1 && !choices) lines.push({ text: `${serials.length} emulators running; showing ${serial}`, tone: "dim" });
 
   let frame = null, note;
-  const png = await run(adb, ["-s", serial, "exec-out", "screencap", "-p"], { binary: true });
-  if (!isPng(png)) note = "The emulator's screen could not be read.";
+  const shot = await run(adb, ["-s", serial, "exec-out", "screencap", "-p"], { binary: true });
+  const png = answerOf(shot);
+  if (!isPng(png)) note = `The emulator's screen could not be read${because(failure(shot), "adb: ")}.`;
   else {
     let bytes = null, mime = "image/jpeg";
     if (platform === "darwin" && dataDir) {
@@ -342,7 +374,7 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
         dir = mkdtempSync(join(dataDir, "frame-"));
         const inP = join(dir, "frame.png"), outP = join(dir, "frame.jpg");
         writeFileSync(inP, png);
-        if (await run("sips", ["-Z", "800", "-s", "format", "jpeg", "-s", "formatOptions", "70", inP, "--out", outP]) !== null) bytes = readFileSync(outP);
+        if (await run("sips", ["-Z", "800", "-s", "format", "jpeg", "-s", "formatOptions", "70", inP, "--out", outP]).then(failure) === null) bytes = readFileSync(outP);
       } catch { bytes = null; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
     }
     if (!bytes && png.length <= FRAME_MAX) { bytes = png; mime = "image/png"; }
@@ -380,13 +412,16 @@ export async function shutdownShown({ settings = {}, shown = undefined, picked =
     if (!serial && wanted) return { ok: true, message: `${wanted} is not running. Nothing was shut down.` };
     if (!serial) return { ok: false, message: `${serials.length} emulators are running and none is picked: open the tile, tap the one to shut down, then try again.` };
   }
-  const avd = parseAvdName(await run(adb, ["-s", serial, "emu", "avd", "name"]));
+  const avd = parseAvdName(answerOf(await run(adb, ["-s", serial, "emu", "avd", "name"])));
   if (shown?.avd && avd !== shown.avd) {
     return { ok: false, message: avd
       ? `${serial} now runs ${avd}, not ${shown.avd} as shown. Nothing was shut down: refresh the tile and try again.`
       : `Could not confirm ${serial} is still ${shown.avd}. Nothing was shut down.` };
   }
   const said = await run(adb, ["-s", serial, "emu", "kill"]);
-  if (said === null || /^KO\b/m.test(String(said))) return { ok: false, message: `${nameOf(serial, avd)} did not accept the shut-down (adb said no).` };
+  const why = failure(said);
+  if (why !== null || /^KO\b/m.test(String(said))) {
+    return { ok: false, message: `${nameOf(serial, avd)} did not accept the shut-down${why ? because(why, "adb: ") : " (adb said no)"}.` };
+  }
   return { ok: true, message: `Shutting down ${nameOf(serial, avd)}.` };
 }

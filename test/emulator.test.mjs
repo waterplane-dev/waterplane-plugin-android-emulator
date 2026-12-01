@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  adbCandidates, attachedCount, deviceUsers, isEmulatorProcess, listEmulators, parseListing, parsePrograms, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
+  adbCandidates, attachedCount, deviceUsers, failure, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
   pickSerial, readTile, resolveAdb, runningSeconds, savePick, shutdownShown, USERS_MAX,
 } from "../emulator.mjs";
 import { activate } from "../host.mjs";
@@ -489,4 +489,41 @@ test("programs: pid to program path from ps comm, spaces and all; the tile reads
   };
   const r = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, platform: "linux", run });
   assert.ok(r.reading.lines.some((l) => l.text === "Running for 3 min"), "an SDK path with a space still gives the running time");
+});
+
+test("makeRun: a failure says why — not found, exit code with the first error line, timeout — and output passes through", async () => {
+  const run = makeRun({ timeoutMs: 20_000 }); // generous, so a slow node start is never read as a timeout
+  const node = process.execPath;
+  assert.equal(await run(node, ["-e", "process.stdout.write('hi')"]), "hi");
+  assert.equal(failure("hi"), null, "an answer is no failure");
+  const gone = await run("/nonexistent/adb", ["devices"]);
+  assert.ok(gone instanceof RunFailed);
+  assert.equal(failure(gone), "could not be started");
+  assert.equal(failure(await run(node, ["-e", "console.error('error: device offline'); process.exit(3)"])), "exited with 3: error: device offline");
+  assert.equal(failure(await run(node, ["-e", "process.exit(1)"])), "exited with 1");
+  assert.equal(failure(await makeRun({ timeoutMs: 300 })(node, ["-e", "setTimeout(() => {}, 5000)"])), "timed out after 300 ms");
+  assert.equal(failure(null), "", "a bare null (a test fake) is a failure with no reason");
+});
+
+test("the reason reaches the tile and the button; a reason-less failure reads as before", async () => {
+  const slow = new RunFailed("timed out after 6 s");
+  const deaf = async () => slow;
+  const tile = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, run: deaf });
+  assert.equal(tile.reading.note, "adb did not answer (timed out after 6 s).");
+  assert.equal(tile.status.tone, "warn");
+  assert.equal(tile.pickGone, false);
+  assert.equal((await shutdownShown({ settings: { adb: "/x/adb" }, exists: () => true, run: deaf })).message, "adb did not answer (timed out after 6 s). Nothing was shut down.");
+  const a = killAdb();
+  const noKill = async (f, args) => (args.join(" ").endsWith("emu kill") ? new RunFailed("exited with 1: error: device offline") : a.run(f, args));
+  assert.deepEqual(await shutdownShown({ ...SD, shown: { serial: "emulator-5554", avd: "Pixel_7" }, run: noKill }),
+    { ok: false, message: "Pixel_7 (emulator-5554) did not accept the shut-down (adb: exited with 1: error: device offline)." });
+  const blind = async (f, args) => {
+    const j = args.join(" ");
+    if (j === "devices -l") return "List of devices attached\nemulator-5554 device\n";
+    if (j.endsWith("screencap -p")) return new RunFailed("timed out after 6 s");
+    return new RunFailed("exited with 1");
+  };
+  const r = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, platform: "linux", run: blind });
+  assert.equal(r.reading.note, "The emulator's screen could not be read (adb: timed out after 6 s).");
+  assert.deepEqual(r.reading.lines, [{ text: "emulator-5554" }], "failed side reads give no lines, never \"[object Object]\"");
 });
