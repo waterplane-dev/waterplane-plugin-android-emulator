@@ -171,14 +171,16 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   const lines = [];
   const avd = names.has(serial) ? names.get(serial) : parseAvdName(await run(adb, ["-s", serial, "emu", "avd", "name"]));
   const model = String((await run(adb, ["-s", serial, "shell", "getprop", "ro.product.model"])) ?? "").trim();
-  const head = [avd ?? serial, model].filter(Boolean).join(" · ");
+  // With choices offered, the chip row already names the one shown: the head is the model alone and the
+  // "N emulators running" line is left out (it said what the row shows).
+  const head = (choices ? [model] : [avd ?? serial, model]).filter(Boolean).join(" · ");
   if (head) lines.push({ text: head });
   const fg = parseForeground(await run(adb, ["-s", serial, "shell", "dumpsys", "activity", "activities"]));
   if (fg) lines.push({ text: `Showing: ${fg.pkg}${fg.activity ? ` (${fg.activity})` : ""}` });
   const ps = await run("ps", ["-axo", "etime,command"]);
   const running = ps ? formatRunning(runningSeconds(ps, avd, serial)) : null;
   if (running) lines.push({ text: running });
-  if (serials.length > 1) lines.push({ text: `${serials.length} emulators running; showing ${serial}`, tone: "dim" });
+  if (serials.length > 1 && !choices) lines.push({ text: `${serials.length} emulators running; showing ${serial}`, tone: "dim" });
 
   let frame = null, note;
   const png = await run(adb, ["-s", serial, "exec-out", "screencap", "-p"], { binary: true });

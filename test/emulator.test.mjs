@@ -95,11 +95,10 @@ test("readTile: two emulators, dim line, PNG passthrough off macOS", async () =>
   assert.equal(r.reading.frame.mime, "image/png");
   assert.equal(r.reading.frame.capturedAt, 5);
   const t = r.reading.lines.map((l) => l.text);
-  assert.equal(t[0], "wp_p8pro_1 · Pixel");
+  assert.equal(t[0], "Pixel", "the chip row names the emulator; the head is the model alone");
   assert.equal(t[1], "Showing: com.a.b (Main)");
   assert.match(t[2], /^Running for 5 d 6 h$/);
-  assert.equal(t[3], "2 emulators running; showing emulator-5554", "no \"choose one in Settings\": the tile offers the choice");
-  assert.equal(r.reading.lines[3].tone, "dim");
+  assert.equal(t.length, 3, "no \"N emulators running\" line: the chip row says it");
   assert.deepEqual(r.reading.choices, [{ id: "emulator-5554", label: "wp_p8pro_1" }, { id: "emulator-5558", label: "wp_p8pro_1" }]);
   assert.equal(r.reading.chosen, "emulator-5554");
 });
