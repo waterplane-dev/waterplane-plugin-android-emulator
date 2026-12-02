@@ -9,7 +9,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "media": "node tools/media/record-gif.mjs"
   },
   "license": "UNLICENSED"
 }
