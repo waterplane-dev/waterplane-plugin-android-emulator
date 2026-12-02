@@ -12,5 +12,5 @@
     "test": "node --test",
     "media": "node tools/media/record-gif.mjs"
   },
-  "license": "UNLICENSED"
+  "license": "MIT"
 }
