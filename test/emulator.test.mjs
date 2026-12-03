@@ -642,4 +642,7 @@ test("native Windows: adb.exe and .bat wrappers are clients, a host-only adb.exe
   assert.deepEqual(deviceUsers([{ pid: 12, ppid: 1, cmd: `${quoted} -s "emulator-5554" shell` }], { ...o, single: false }), [{ pid: 12 }], "a quoted device name is still the device");
   assert.deepEqual(deviceUsers([{ pid: 13, ppid: 1, cmd: `${quoted} start-server` }], o), [], "a quoted host-only adb is not a client");
   assert.deepEqual(deviceUsers([{ pid: 14, ppid: 1, cmd: `${quoted} -s emulator-5556 shell` }], o), [], "a quoted client naming another device does not count");
+  assert.deepEqual(deviceUsers([row(15, "cmd.exe", 'cmd.exe /c "adb -s emulator-5554 shell"')], { ...o, single: false }), [{ pid: 15 }], "a whole command in quotes still names its device");
+  assert.deepEqual(deviceUsers([row(16, "powershell.exe", 'powershell -Command "adb -s emulator-5554 logcat"')], { ...o, single: true }), [{ pid: 16 }], "so does a powershell -Command");
+  assert.deepEqual(deviceUsers([row(17, "cmd.exe", 'cmd.exe /c "adb -s emulator-5556 shell"')], o), [], "a quoted command naming another device does not count");
 });

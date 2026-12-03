@@ -42,6 +42,17 @@ function wordsOf(cmd) {
   return out;
 }
 
+/**
+ * The word lists a command line is read as: its quote-aware words, then the words INSIDE each quoted
+ * word that holds a space (`cmd.exe /c "adb -s emulator-5554 shell"` carries a whole command in one
+ * word). Kept as separate lists so a flag at the end of one never takes the first word of the next.
+ */
+function wordLists(cmd) {
+  const main = wordsOf(cmd);
+  const inner = main.filter((w) => /\s/.test(w)).map((w) => w.split(/\s+/).filter(Boolean));
+  return [main, ...inner];
+}
+
 /** `ps` etime ([[dd-]hh:]mm:ss) to seconds, or null. */
 export function parseEtime(s) {
   const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(String(s ?? "").trim());
@@ -163,11 +174,12 @@ export function deviceUsers(rows, { serial, avd = null, single = false, ownPid =
   const out = [];
   for (const r of rows ?? []) {
     if (!Number.isInteger(r.pid) || r.pid <= 1 || r.pid === ownPid || r.ppid === ownPid) continue;
-    const tok = wordsOf(r.cmd);
+    const lists = wordLists(r.cmd);
+    const tok = lists[0];
     const exe = programOf(r);
     if (EMULATOR_EXE.test(exe)) continue;
-    if (nameOf(exe).toLowerCase() === "adb" && tok.some((t) => ADB_HOST_ONLY.has(t))) continue;
-    const named = namedDevices(tok);
+    if (nameOf(exe).toLowerCase() === "adb" && lists.some((l) => l.some((t) => ADB_HOST_ONLY.has(t)))) continue;
+    const named = lists.flatMap(namedDevices);
     const uses = named.length ? named.some((v) => v === serial || (!!avd && v === avd)) : single && isBareClient(tok, exe);
     if (uses && !out.some((u) => u.pid === r.pid)) out.push({ pid: r.pid });
     if (out.length >= USERS_MAX) break;
