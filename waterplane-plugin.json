@@ -36,7 +36,8 @@
       "label": "Shut down this emulator",
       "note": "Closes the emulator the tile shows (adb emu kill). Unsaved app state is lost.",
       "scope": "global",
-      "confirm": "Shut down the emulator shown? Unsaved app state is lost."
+      "confirm": "Shut down the emulator shown? Unsaved app state is lost.",
+      "icon": "power"
     }
   ]
 }
