@@ -1,5 +1,4 @@
 /** The ps-table heuristics of the Android emulator tile: which process is the emulator, how long it has run, who uses it. Pure, no I/O. */
-import { basename } from "node:path";
 
 /** An emulator's serial: `emulator-<console port>`. The one rule for "is this an emulator serial". */
 export const SERIAL_RE = /^emulator-(\d+)$/;
@@ -18,6 +17,11 @@ export function isEmulatorProcess(row) {
 /** A ps row's program name: from `exe` (ps comm) when known, else the command line's first word. */
 function programOf(r) {
   return (r?.exe ?? String(r?.cmd ?? "").trim().split(/\s+/)[0] ?? "").split(/[\\/]/).pop();
+}
+
+/** A command word's program name for matching: its last path part (either slash), without a Windows `.exe`/`.bat`/`.cmd`. */
+function nameOf(word) {
+  return String(word ?? "").split(/[\\/]/).pop().replace(/\.(?:exe|bat|cmd)$/i, "");
 }
 
 /** `ps` etime ([[dd-]hh:]mm:ss) to seconds, or null. */
@@ -116,8 +120,8 @@ function namedDevices(tok) {
  * java, in its script or main class.
  */
 function isBareClient(tok) {
-  const heads = tok.slice(0, 2).map((t) => basename(t));
-  if (heads[0] === "adb") return true;
+  const heads = tok.slice(0, 2).map(nameOf);
+  if (heads[0].toLowerCase() === "adb") return true;
   if ((heads.includes("maestro") || tok.includes("maestro.cli.AppKt")) && tok.includes("test")) return true;
   if ((heads.includes("gradlew") || heads.includes("gradle") || tok.includes("org.gradle.wrapper.GradleWrapperMain") || tok.includes("org.gradle.launcher.GradleMain"))
     && tok.some((t) => GRADLE_DEVICE_TASK.test(t.split(":").pop()))) return true;
@@ -143,7 +147,7 @@ export function deviceUsers(rows, { serial, avd = null, single = false, ownPid =
     const tok = String(r.cmd ?? "").split(/\s+/).filter(Boolean);
     const exe = programOf(r);
     if (EMULATOR_EXE.test(exe)) continue;
-    if (exe === "adb" && tok.some((t) => ADB_HOST_ONLY.has(t))) continue;
+    if (nameOf(exe).toLowerCase() === "adb" && tok.some((t) => ADB_HOST_ONLY.has(t))) continue;
     const named = namedDevices(tok);
     const uses = named.length ? named.some((v) => v === serial || (!!avd && v === avd)) : single && isBareClient(tok);
     if (uses && !out.some((u) => u.pid === r.pid)) out.push({ pid: r.pid });

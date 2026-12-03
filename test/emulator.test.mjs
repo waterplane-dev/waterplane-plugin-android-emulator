@@ -626,3 +626,13 @@ test("native Windows: adb.exe candidates, and the process table comes from Power
   assert.equal(runningSeconds(rows, "Pixel_8", "emulator-5554"), 3725);
   assert.deepEqual(readWindowsProcesses(new RunFailed("x")), []);
 });
+
+test("native Windows: adb.exe and .bat wrappers are clients, a host-only adb.exe command is not", () => {
+  const o = { serial: "emulator-5554", single: true, ownPid: 900 };
+  const row = (pid, exe, cmd) => ({ pid, ppid: 1, exe, cmd });
+  const adb = "C:\\sdk\\platform-tools\\adb.exe";
+  assert.deepEqual(deviceUsers([row(5, adb, `${adb} shell`)], o), [{ pid: 5 }], "a bare adb.exe client counts like adb");
+  assert.deepEqual(deviceUsers([row(6, adb, `${adb} -s emulator-5554 start-server`)], o), [], "a host-only adb.exe command never does");
+  assert.deepEqual(deviceUsers([row(7, "cmd.exe", "C:\\p\\gradlew.bat :app:connectedDebugAndroidTest")], o), [{ pid: 7 }], "gradlew.bat is gradlew");
+  assert.deepEqual(deviceUsers([row(8, "adb.exe", "adb.exe -s emulator-5556 shell")], o), [], "a client naming another device does not");
+});
