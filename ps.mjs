@@ -16,12 +16,30 @@ export function isEmulatorProcess(row) {
 
 /** A ps row's program name: from `exe` (ps comm) when known, else the command line's first word. */
 function programOf(r) {
-  return (r?.exe ?? String(r?.cmd ?? "").trim().split(/\s+/)[0] ?? "").split(/[\\/]/).pop();
+  return (r?.exe ?? wordsOf(r?.cmd)[0] ?? "").split(/[\\/]/).pop();
 }
 
-/** A command word's program name for matching: its last path part (either slash), without a Windows `.exe`/`.bat`/`.cmd`. */
+/** A command word's program name for matching: its last path part (either slash), without surrounding quotes or a Windows `.exe`/`.bat`/`.cmd`. */
 function nameOf(word) {
-  return String(word ?? "").split(/[\\/]/).pop().replace(/\.(?:exe|bat|cmd)$/i, "");
+  return String(word ?? "").replace(/^"+|"+$/g, "").split(/[\\/]/).pop().replace(/"+$/, "").replace(/\.(?:exe|bat|cmd)$/i, "");
+}
+
+/**
+ * A command line's words, quote-aware for double quotes (a Windows command line keeps them):
+ * `"C:\Program Files\sdk\adb.exe" shell` is two words, and a word loses its quotes (`-s "emulator-5554"`
+ * names emulator-5554; `--device="Pixel 7"` one word). An unclosed quote runs to the end. Single quotes are
+ * left alone: an apostrophe in a user name is a path character.
+ */
+function wordsOf(cmd) {
+  const out = [];
+  let cur = "", quoted = false, has = false;
+  for (const ch of String(cmd ?? "")) {
+    if (ch === '"') { quoted = !quoted; has = true; }
+    else if (!quoted && /\s/.test(ch)) { if (has) out.push(cur); cur = ""; has = false; }
+    else { cur += ch; has = true; }
+  }
+  if (has) out.push(cur);
+  return out;
 }
 
 /** `ps` etime ([[dd-]hh:]mm:ss) to seconds, or null. */
@@ -116,12 +134,13 @@ function namedDevices(tok) {
 /**
  * A well-known device client that names no device, so it uses THE device when only one is attached:
  * an adb client (`adb shell`, `adb -e install`), `maestro test`, a Gradle `connected…AndroidTest` /
- * `connectedCheck` / `install…Debug`, `flutter run`. Looked for in the program and, behind a shell or
+ * `connectedCheck` / `install…Debug`, `flutter run`. Looked for in the row's program (`exe`, which a
+ * path with a space or a quoted Windows command line hides from the words) and, behind a shell or
  * java, in its script or main class.
  */
-function isBareClient(tok) {
+function isBareClient(tok, exe) {
   const heads = tok.slice(0, 2).map(nameOf);
-  if (heads[0].toLowerCase() === "adb") return true;
+  if (nameOf(exe).toLowerCase() === "adb" || heads[0].toLowerCase() === "adb") return true;
   if ((heads.includes("maestro") || tok.includes("maestro.cli.AppKt")) && tok.includes("test")) return true;
   if ((heads.includes("gradlew") || heads.includes("gradle") || tok.includes("org.gradle.wrapper.GradleWrapperMain") || tok.includes("org.gradle.launcher.GradleMain"))
     && tok.some((t) => GRADLE_DEVICE_TASK.test(t.split(":").pop()))) return true;
@@ -144,12 +163,12 @@ export function deviceUsers(rows, { serial, avd = null, single = false, ownPid =
   const out = [];
   for (const r of rows ?? []) {
     if (!Number.isInteger(r.pid) || r.pid <= 1 || r.pid === ownPid || r.ppid === ownPid) continue;
-    const tok = String(r.cmd ?? "").split(/\s+/).filter(Boolean);
+    const tok = wordsOf(r.cmd);
     const exe = programOf(r);
     if (EMULATOR_EXE.test(exe)) continue;
     if (nameOf(exe).toLowerCase() === "adb" && tok.some((t) => ADB_HOST_ONLY.has(t))) continue;
     const named = namedDevices(tok);
-    const uses = named.length ? named.some((v) => v === serial || (!!avd && v === avd)) : single && isBareClient(tok);
+    const uses = named.length ? named.some((v) => v === serial || (!!avd && v === avd)) : single && isBareClient(tok, exe);
     if (uses && !out.some((u) => u.pid === r.pid)) out.push({ pid: r.pid });
     if (out.length >= USERS_MAX) break;
   }

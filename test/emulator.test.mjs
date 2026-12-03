@@ -635,4 +635,11 @@ test("native Windows: adb.exe and .bat wrappers are clients, a host-only adb.exe
   assert.deepEqual(deviceUsers([row(6, adb, `${adb} -s emulator-5554 start-server`)], o), [], "a host-only adb.exe command never does");
   assert.deepEqual(deviceUsers([row(7, "cmd.exe", "C:\\p\\gradlew.bat :app:connectedDebugAndroidTest")], o), [{ pid: 7 }], "gradlew.bat is gradlew");
   assert.deepEqual(deviceUsers([row(8, "adb.exe", "adb.exe -s emulator-5556 shell")], o), [], "a client naming another device does not");
+  const quoted = '"C:\\Program Files\\Android\\platform-tools\\adb.exe"';
+  assert.deepEqual(deviceUsers([{ pid: 9, ppid: 1, cmd: `${quoted} shell` }], o), [{ pid: 9 }], "a quoted command line with a space in the path is a bare adb client");
+  assert.deepEqual(deviceUsers([row(10, "C:\\Program Files\\Android\\platform-tools\\adb.exe", `${quoted} shell`)], o), [{ pid: 10 }], "so is the row's exe when known");
+  assert.deepEqual(deviceUsers([row(11, "/opt/My Tools/adb", "/opt/My Tools/adb shell")], o), [{ pid: 11 }], "a posix path with a space: the exe says adb");
+  assert.deepEqual(deviceUsers([{ pid: 12, ppid: 1, cmd: `${quoted} -s "emulator-5554" shell` }], { ...o, single: false }), [{ pid: 12 }], "a quoted device name is still the device");
+  assert.deepEqual(deviceUsers([{ pid: 13, ppid: 1, cmd: `${quoted} start-server` }], o), [], "a quoted host-only adb is not a client");
+  assert.deepEqual(deviceUsers([{ pid: 14, ppid: 1, cmd: `${quoted} -s emulator-5556 shell` }], o), [], "a quoted client naming another device does not count");
 });
