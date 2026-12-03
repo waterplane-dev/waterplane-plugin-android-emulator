@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  adbCandidates, attachedCount, deviceUsers, failure, instanceOf, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
+  adbCandidates, adbSettingProblem, readPs, readWindowsProcesses, attachedCount, deviceUsers, failure, instanceOf, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
   pickSerial, readTile, resolveAdb, runningSeconds, savePick, shutdownShown, USERS_MAX,
 } from "../emulator.mjs";
 import { activate } from "../host.mjs";
@@ -599,4 +599,30 @@ test("instanceOf: the launcher and its qemu together are one run; a program colu
   assert.equal((await shutdownShown({ ...SD, shown: { serial: "emulator-5554", avd: null, instance: "812" }, run })).message,
     "Could not confirm emulator-5554 is still the emulator shown. Nothing was shut down.");
   assert.deepEqual(kills, []);
+});
+
+test("adb setting must be a file named adb or adb.exe; anything else is refused, not run", async () => {
+  assert.equal(adbSettingProblem("/Users/u/sdk/platform-tools/adb"), null);
+  assert.equal(adbSettingProblem("C:\\sdk\\platform-tools\\adb.exe"), null);
+  assert.equal(adbSettingProblem(""), null);
+  assert.match(adbSettingProblem("/bin/sh"), /named adb/);
+  assert.deepEqual(adbCandidates({ setting: "/bin/sh" }), []);
+  let ran = false;
+  const r = await listEmulators({ settings: { adb: "/bin/sh" }, run: async () => { ran = true; return ""; }, exists: () => true });
+  assert.match(r.failed, /named adb/);
+  assert.equal(ran, false);
+});
+
+test("native Windows: adb.exe candidates, and the process table comes from PowerShell, not ps", async () => {
+  const c = adbCandidates({ env: { PATH: "C:\\a", LOCALAPPDATA: "C:\\L" }, platform: "win32", home: "C:\\u" });
+  assert.ok(c.every((p) => p.endsWith("adb.exe")), c.join());
+  assert.ok(c.some((p) => p.includes("Android")));
+  const calls = [];
+  const out = "811\t1\t3725\tC:\\Android\\emulator\\qemu-system-x86_64.exe\tqemu-system-x86_64.exe -avd Pixel_8 -port 5554\n";
+  const rows = await readPs(async (f, a) => { calls.push(f); return out; }, "win32");
+  assert.deepEqual(calls, ["powershell.exe"]);
+  assert.equal(rows.length, 1);
+  assert.equal(isEmulatorProcess(rows[0]), true);
+  assert.equal(runningSeconds(rows, "Pixel_8", "emulator-5554"), 3725);
+  assert.deepEqual(readWindowsProcesses(new RunFailed("x")), []);
 });

@@ -2,7 +2,10 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
+import { SERIAL_RE, isEmulatorProcess, parseEtime, runningSeconds, emulatorRows, instanceOf, parsePs, parsePrograms, USERS_MAX, deviceUsers } from "./ps.mjs";
+
+export { isEmulatorProcess, parseEtime, runningSeconds, emulatorRows, instanceOf, parsePs, parsePrograms, USERS_MAX, deviceUsers };
 
 export const FRAME_MAX = 2_000_000;
 const EXEC_TIMEOUT_MS = 6000;
@@ -11,14 +14,27 @@ const OUT_MAX = 12 * 1024 * 1024;
 /** adb candidates, in order, for a given environment. */
 export function adbCandidates({ setting = "", env = process.env, platform = process.platform, home = homedir() } = {}) {
   const s = String(setting ?? "").trim();
-  if (s) return [s];
+  if (s) return adbSettingProblem(s) ? [] : [s];
+  // On native Windows the program is adb.exe: existsSync("…\\adb") never finds it.
+  const name = platform === "win32" ? "adb.exe" : "adb";
   const out = [];
-  for (const dir of String(env.PATH ?? "").split(platform === "win32" ? ";" : ":")) if (dir) out.push(join(dir, "adb"));
-  if (env.ANDROID_HOME) out.push(join(env.ANDROID_HOME, "platform-tools", "adb"));
-  if (env.ANDROID_SDK_ROOT) out.push(join(env.ANDROID_SDK_ROOT, "platform-tools", "adb"));
-  if (platform === "darwin") out.push(join(home, "Library", "Android", "sdk", "platform-tools", "adb"));
-  else out.push(join(home, "Android", "Sdk", "platform-tools", "adb"));
+  for (const dir of String(env.PATH ?? "").split(platform === "win32" ? ";" : ":")) if (dir) out.push(join(dir, name));
+  if (env.ANDROID_HOME) out.push(join(env.ANDROID_HOME, "platform-tools", name));
+  if (env.ANDROID_SDK_ROOT) out.push(join(env.ANDROID_SDK_ROOT, "platform-tools", name));
+  if (platform === "darwin") out.push(join(home, "Library", "Android", "sdk", "platform-tools", name));
+  else if (platform === "win32") out.push(join(env.LOCALAPPDATA || join(home, "AppData", "Local"), "Android", "Sdk", "platform-tools", name));
+  else out.push(join(home, "Android", "Sdk", "platform-tools", name));
   return out;
+}
+
+/**
+ * A sentence when the adb setting names something other than adb (its file name must be adb or adb.exe, so the
+ * setting can only pick WHICH adb runs, never an arbitrary program), else null. Empty = no problem.
+ */
+export function adbSettingProblem(setting) {
+  const s = String(setting ?? "").trim();
+  if (!s) return null;
+  return /^adb(?:\.exe)?$/i.test(s.split(/[\\/]/).pop()) ? null : "The adb program setting must be a file named adb (or adb.exe)";
 }
 
 /** The first candidate that exists, or null. */
@@ -26,29 +42,12 @@ export function resolveAdb(opts = {}, exists = existsSync) {
   return adbCandidates(opts).find((p) => exists(p)) ?? null;
 }
 
-/** An emulator's serial: `emulator-<console port>`. The one rule for "is this an emulator serial". */
-const SERIAL_RE = /^emulator-(\d+)$/;
-/** The emulator itself (the launcher and its qemu) by its program's name. The one rule for "is this the emulator". */
-const EMULATOR_EXE = /^(?:qemu-system-[\w-]+|emulator(?:64-\w+)?)$/;
 
 /** Whether `id` is an emulator serial this plugin could have offered. */
 export function isSerial(id) {
   return typeof id === "string" && SERIAL_RE.test(id);
 }
 
-/**
- * Whether a ps row is the emulator itself: its program is the launcher or its qemu. The program is the
- * row's `exe` (ps comm, `parsePrograms`) when known, else the command line's first word — which an
- * install path with a space hides. Takes a row ({ cmd, exe? }) or a bare command line.
- */
-export function isEmulatorProcess(row) {
-  return EMULATOR_EXE.test(programOf(typeof row === "string" ? { cmd: row } : row));
-}
-
-/** A ps row's program name: from `exe` (ps comm) when known, else the command line's first word. */
-function programOf(r) {
-  return basename(r?.exe ?? String(r?.cmd ?? "").trim().split(/\s+/)[0] ?? "");
-}
 
 /**
  * Every device row of `adb devices -l`: { serial, state }, emulators, USB phones and any state. The one
@@ -86,142 +85,12 @@ export function parseAvdName(text) {
   return line && /^[\w.\-]+$/.test(line) ? line : null;
 }
 
-/** `ps` etime ([[dd-]hh:]mm:ss) to seconds, or null. */
-export function parseEtime(s) {
-  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(String(s ?? "").trim());
-  if (!m) return null;
-  return ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4]);
-}
-
-/**
- * Seconds the emulator for `avd` / `serial` has run, from the rows of one ps table (`parsePs`). Only an
- * exact, single match counts: the process is the emulator (`isEmulatorProcess`) with `-avd <name>` or
- * `-port <n>` for the serial. Anything else is null — never a guess.
- */
-export function runningSeconds(rows, avd, serial) {
-  const hits = emulatorRows(rows, avd, serial);
-  if (hits.length !== 1) return null;
-  return parseEtime(hits[0].etime);
-}
-
-/** The ps rows that are the emulator for `avd` / `serial`: the emulator's program with `-avd <name>` or `-port <n>`. */
-export function emulatorRows(rows, avd, serial) {
-  const port = SERIAL_RE.exec(serial ?? "")?.[1];
-  return (rows ?? []).filter((row) => {
-    if (!isEmulatorProcess(row)) return false;
-    const cmd = String(row.cmd ?? "");
-    const byAvd = avd && new RegExp(`(?:^|\\s)-avd\\s+${avd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`).test(cmd);
-    const byPort = port && new RegExp(`(?:^|\\s)-ports?\\s+${port}(?:[,\\s]|$)`).test(cmd);
-    return !!(byAvd || byPort);
-  });
-}
-
-/**
- * Which run of the emulator on `serial` this is: the host pids of its processes (by its port), e.g. "811,812",
- * or null when none is found. A restart — even from a quickboot snapshot, which restores the guest's own
- * state — always gets new pids, so this tells the emulator shown from a later one on the same serial.
- */
-export function instanceOf(rows, serial) {
-  const pids = emulatorRows(rows, null, serial).map((r) => r.pid).filter(Number.isInteger).sort((a, b) => a - b);
-  return pids.length ? pids.join(",") : null;
-}
-
-/**
- * Rows of `ps -axo pid=,ppid=,etime=,command=`: { pid, ppid, etime, cmd }. A line that does not parse is
- * dropped.
- */
-export function parsePs(text) {
-  const out = [];
-  for (const raw of String(text ?? "").split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*$/.exec(raw);
-    if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), etime: m[3], cmd: m[4] });
-  }
-  return out;
-}
-
-/**
- * pid → program path from `ps -axo pid=,comm=`: on macOS the full path, spaces and all (it is the only
- * column after the pid, so it parses whole); on Linux the program's name.
- */
-export function parsePrograms(text) {
-  const out = new Map();
-  for (const raw of String(text ?? "").split("\n")) {
-    const m = /^\s*(\d+)\s+(.*\S)\s*$/.exec(raw);
-    if (m) out.set(Number(m[1]), m[2]);
-  }
-  return out;
-}
 
 /** How many devices `adb devices -l` lists at all: emulators in any state, USB phones, anything. */
 export function attachedCount(listing) {
   return parseListing(listing).length;
 }
 
-/** At most this many users are named (core's `PLUGIN_TILE_USERS_MAX`). */
-export const USERS_MAX = 16;
-/** Flags whose next word names ONE device: adb -s/-t, flutter -d, maestro --device, scrcpy --serial. */
-const DEVICE_FLAGS = new Set(["-s", "-t", "-d", "--serial", "--device", "--device-id", "--udid"]);
-/** adb commands that talk to the adb server only, never to a device (the server itself among them). */
-const ADB_HOST_ONLY = new Set(["server", "fork-server", "start-server", "kill-server", "devices", "version", "help", "connect", "disconnect", "pair", "mdns", "keygen"]);
-/** Gradle tasks that need the device: instrumented tests and installs. */
-const GRADLE_DEVICE_TASK = /^(?:connected\w*AndroidTest|connectedCheck|install\w*Debug)$/;
-
-/** The words a command line gives after a device flag (`-s emulator-5556`, `--device=Pixel_7`). */
-function namedDevices(tok) {
-  const out = [];
-  for (let i = 0; i < tok.length; i++) {
-    const t = tok[i];
-    if (DEVICE_FLAGS.has(t)) out.push(tok[i + 1] ?? "");
-    else {
-      const m = /^(--serial|--device|--device-id|--udid)=(.*)$/.exec(t);
-      if (m) out.push(m[2]);
-    }
-  }
-  return out;
-}
-
-/**
- * A well-known device client that names no device, so it uses THE device when only one is attached:
- * an adb client (`adb shell`, `adb -e install`), `maestro test`, a Gradle `connected…AndroidTest` /
- * `connectedCheck` / `install…Debug`, `flutter run`. Looked for in the program and, behind a shell or
- * java, in its script or main class.
- */
-function isBareClient(tok) {
-  const heads = tok.slice(0, 2).map((t) => basename(t));
-  if (heads[0] === "adb") return true;
-  if ((heads.includes("maestro") || tok.includes("maestro.cli.AppKt")) && tok.includes("test")) return true;
-  if ((heads.includes("gradlew") || heads.includes("gradle") || tok.includes("org.gradle.wrapper.GradleWrapperMain") || tok.includes("org.gradle.launcher.GradleMain"))
-    && tok.some((t) => GRADLE_DEVICE_TASK.test(t.split(":").pop()))) return true;
-  if ((heads.includes("flutter") || tok.some((t) => t.endsWith("flutter_tools.snapshot"))) && tok.includes("run")) return true;
-  return false;
-}
-
-/**
- * The processes using the emulator shown (plugin API 2.15 `users`), from one ps table (`parsePs`). A
- * heuristic that degrades to none, never guesses wide:
- * - a command line that names the shown `serial`, or its `avd` name, after a device flag counts;
- * - with `single` (this emulator is the ONLY device adb lists), a well-known client naming no device
- *   counts too (`isBareClient`); one naming any device counts only by the rule above;
- * - never the emulator itself, the adb server or a host-only adb command, and never this plugin's own
- *   adb calls (children of `ownPid`, the waterplane host this plugin runs in).
- * `ANDROID_SERIAL` is in a process's environment, not its command line, so it is not seen.
- */
-export function deviceUsers(rows, { serial, avd = null, single = false, ownPid = process.pid } = {}) {
-  if (!serial) return [];
-  const out = [];
-  for (const r of rows ?? []) {
-    if (!Number.isInteger(r.pid) || r.pid <= 1 || r.pid === ownPid || r.ppid === ownPid) continue;
-    const tok = String(r.cmd ?? "").split(/\s+/).filter(Boolean);
-    const exe = programOf(r);
-    if (EMULATOR_EXE.test(exe)) continue;
-    if (exe === "adb" && tok.some((t) => ADB_HOST_ONLY.has(t))) continue;
-    const named = namedDevices(tok);
-    const uses = named.length ? named.some((v) => v === serial || (!!avd && v === avd)) : single && isBareClient(tok);
-    if (uses && !out.some((u) => u.pid === r.pid)) out.push({ pid: r.pid });
-    if (out.length >= USERS_MAX) break;
-  }
-  return out;
-}
 
 /** "Running for 2 h 14 min". */
 export function formatRunning(sec) {
@@ -317,6 +186,8 @@ const ADB_DEAF = "adb did not answer";
  * { adb, serials, attached }: the running emulators and how many devices adb lists at all.
  */
 export async function listEmulators({ settings = {}, run, exists = existsSync, platform = process.platform, env = process.env } = {}) {
+  const bad = adbSettingProblem(settings.adb);
+  if (bad) return { failed: bad };
   const adb = resolveAdb({ setting: settings.adb, env, platform }, exists);
   if (!adb) return { failed: ADB_MISSING };
   const listing = await run(adb, ["devices", "-l"]);
@@ -325,11 +196,29 @@ export async function listEmulators({ settings = {}, run, exists = existsSync, p
   return { adb, serials: parseDevices(listing), attached: attachedCount(listing) };
 }
 
+/** One tab-separated line per process: pid, parent pid, seconds running, program path, command line. */
+const WIN_PS = "$n=Get-Date; Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$([int]($n-$_.CreationDate).TotalSeconds)`t$($_.ExecutablePath)`t$($_.CommandLine)\" }";
+
+/** Rows of `parsePs` (with `exe`) from the WIN_PS lines; a line that does not parse is dropped. */
+export function readWindowsProcesses(out) {
+  const rows = [];
+  for (const line of String(answerOf(out) ?? "").split(/\r?\n/)) {
+    const m = /^(\d+)\t(\d+)\t(\d+)\t([^\t]*)\t(.*\S)\s*$/.exec(line);
+    if (!m) continue;
+    const t = Number(m[3]), d = Math.floor(t / 86400), h = Math.floor(t % 86400 / 3600), mi = Math.floor(t % 3600 / 60), sec = t % 60;
+    const p2 = (n) => String(n).padStart(2, "0");
+    const row = { pid: Number(m[1]), ppid: Number(m[2]), etime: `${d}-${p2(h)}:${p2(mi)}:${p2(sec)}`, cmd: m[5] };
+    rows.push(m[4] ? { ...row, exe: m[4] } : row);
+  }
+  return rows;
+}
+
 /**
  * The host's process table: rows of `parsePs`, each with its program path (`exe`) where ps comm gave one.
  * The program column is read on its own: on macOS it is a full path that may hold spaces. [] when ps fails.
  */
-export async function readPs(run) {
+export async function readPs(run, platform = process.platform) {
+  if (platform === "win32") return readWindowsProcesses(await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WIN_PS]));
   const programs = parsePrograms(answerOf(await run("ps", ["-axo", "pid=,comm="])));
   return parsePs(answerOf(await run("ps", ["-axo", "pid=,ppid=,etime=,command="])))
     .map((r) => (programs.has(r.pid) ? { ...r, exe: programs.get(r.pid) } : r));
@@ -375,7 +264,7 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   const fg = parseForeground(answerOf(await run(adb, ["-s", serial, "shell", "dumpsys", "activity", "activities"])));
   if (fg) lines.push({ text: `Showing: ${fg.pkg}${fg.activity ? ` (${fg.activity})` : ""}` });
   // One ps table for both the running time and who uses this emulator (2.15 `users`).
-  const rows = await readPs(run);
+  const rows = await readPs(run, platform);
   // Without a name, the emulator's host pids are what lets the button tell it from a later one on the same serial.
   const instance = avd ? null : instanceOf(rows, serial);
   const running = formatRunning(runningSeconds(rows, avd, serial));
@@ -444,7 +333,7 @@ export async function shutdownShown({ settings = {}, shown = undefined, picked =
         ? `${serial} now runs ${avd}, not ${shown.avd} as shown. Nothing was shut down: refresh the tile and try again.`
         : `Could not confirm ${serial} is still ${shown.avd}. Nothing was shut down.` };
     } else if (shown.instance) {
-      const now = instanceOf(await readPs(run), serial);
+      const now = instanceOf(await readPs(run, platform), serial);
       if (!now) return { ok: false, message: `Could not confirm ${serial} is still the emulator shown. Nothing was shut down.` };
       if (now !== shown.instance) return { ok: false, message: `${serial} is not the emulator the tile showed (it has restarted since). Nothing was shut down: refresh the tile and try again.` };
     } else {
