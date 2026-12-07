@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Records media/tile.gif (and media/tile.mp4): the tile on a repo's card on waterplane's Home screen.
-//   npm run media            (add --debug to keep the frames and the host log in a temp folder)
+//   npm run media            (add --debug to keep the frames and the host log in a temp folder; the copied
+//                             emulator console token is removed either way)
 // Needs: a built waterplane checkout: WATERPLANE_REPO, or the only one next to this checkout, with Playwright in its
 // node_modules, ffmpeg, and the Android SDK (ANDROID_HOME, or ~/Library/Android/sdk | ~/Android/Sdk).
 // It boots two AVDs of its own (AVD_A, AVD_B below; override with MEDIA_AVDS="a,b"), starts an ISOLATED
@@ -8,13 +9,14 @@
 // "demo-app", films the tile, and shuts down only the emulators it started. Emulators that were already
 // running are listed on the tile too but are never picked, filmed or shut down.
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { findWaterplane } from "../waterplane-repo.mjs";
+import { TOKEN, cleanWork, homeOf, tokenCopyOf } from "./work-dir.mjs";
 
 const log = (...a) => console.log("[media]", ...a);
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -58,7 +60,7 @@ async function cleanup() {
     try { adb(["-s", serial, "emu", "kill"], { stdio: "pipe" }); } catch {} // already gone when the filmed button shut it down
     setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, 8000).unref();
   }
-  if (!DEBUG) rmSync(work, { recursive: true, force: true });
+  cleanWork(work, { debug: DEBUG }); // the token copy goes always; --debug keeps only frames and the host log
 }
 process.on("SIGINT", async () => { await cleanup(); process.exit(130); });
 
@@ -87,12 +89,13 @@ async function main() {
   await sleep(4000);
 
   // ── An isolated host: temp root + state dir, free loopback port, this plugin from plugin-paths.json ──
-  const ROOT = join(work, "root"), CONFIG = join(work, "config"), HOME = join(work, "home");
+  const ROOT = join(work, "root"), CONFIG = join(work, "config"), HOME = homeOf(work);
   for (const d of [ROOT, CONFIG, HOME]) mkdirSync(d, { recursive: true });
   // The host runs with a HOME of its own (nothing of the real one is read or written), but `adb emu ...` needs the
-  // emulator console's token, which lives in the real HOME: a copy of just that file (a symlink is not accepted), removed with the temp dir.
-  const token = join(homedir(), ".emulator_console_auth_token");
-  if (existsSync(token)) { copyFileSync(token, join(HOME, ".emulator_console_auth_token")); chmodSync(join(HOME, ".emulator_console_auth_token"), 0o600); }
+  // emulator console's token, which lives in the real HOME: a copy of just that file (a symlink is not accepted),
+  // removed by cleanup() always, also with --debug.
+  const token = join(homedir(), TOKEN);
+  if (existsSync(token)) { copyFileSync(token, tokenCopyOf(work)); chmodSync(tokenCopyOf(work), 0o600); }
   writeFileSync(join(CONFIG, "plugin-paths.json"), JSON.stringify({ paths: [PLUGIN] }));
   const port = await freePort();
   const env = {
