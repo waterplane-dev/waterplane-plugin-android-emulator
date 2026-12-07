@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  adbCandidates, attachedCount, deviceUsers, failure, instanceOf, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
+  adbCandidates, adbSettingProblem, powershellPath, readPs, readWindowsProcesses, attachedCount, deviceUsers, failure, instanceOf, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
   pickSerial, readTile, resolveAdb, runningSeconds, savePick, shutdownShown, USERS_MAX,
 } from "../emulator.mjs";
 import { activate } from "../host.mjs";
@@ -599,4 +599,79 @@ test("instanceOf: the launcher and its qemu together are one run; a program colu
   assert.equal((await shutdownShown({ ...SD, shown: { serial: "emulator-5554", avd: null, instance: "812" }, run })).message,
     "Could not confirm emulator-5554 is still the emulator shown. Nothing was shut down.");
   assert.deepEqual(kills, []);
+});
+
+test("adb setting must be a file named adb or adb.exe; anything else is refused, not run", async () => {
+  assert.equal(adbSettingProblem("/Users/u/sdk/platform-tools/adb"), null);
+  assert.equal(adbSettingProblem("C:\\sdk\\platform-tools\\adb.exe"), null);
+  assert.equal(adbSettingProblem(""), null);
+  assert.match(adbSettingProblem("/bin/sh"), /named adb/);
+  assert.deepEqual(adbCandidates({ setting: "/bin/sh" }), []);
+  let ran = false;
+  const r = await listEmulators({ settings: { adb: "/bin/sh" }, run: async () => { ran = true; return ""; }, exists: () => true });
+  assert.match(r.failed, /named adb/);
+  assert.equal(ran, false);
+});
+
+test("adb setting must be an absolute local path: relative and network (UNC) paths are refused, never probed or run", async () => {
+  assert.equal(adbSettingProblem("C:/sdk/platform-tools/adb.exe"), null);
+  for (const bad of ["adb", "adb.exe", "tools\\adb.exe", "./adb", "../sdk/adb", "\\\\server\\share\\adb.exe", "//server/share/adb", "\\\\?\\UNC\\server\\share\\adb.exe", "/\\server\\share\\adb.exe"]) {
+    assert.match(adbSettingProblem(bad) ?? "", /full path of adb on this computer/, bad);
+    assert.deepEqual(adbCandidates({ setting: bad, platform: "win32" }), [], bad);
+    const probed = [];
+    let ran = false;
+    const r = await listEmulators({ settings: { adb: bad }, platform: "win32", run: async () => { ran = true; return ""; }, exists: (p) => (probed.push(p), true) });
+    assert.match(r.failed, /full path of adb/, bad);
+    assert.deepEqual(probed, [], `${bad}: not even probed`);
+    assert.equal(ran, false, bad);
+  }
+});
+
+test("native Windows: adb.exe candidates, and the process table comes from PowerShell, not ps", async () => {
+  const c = adbCandidates({ env: { PATH: "C:\\a", LOCALAPPDATA: "C:\\L" }, platform: "win32", home: "C:\\u" });
+  assert.ok(c.every((p) => p.endsWith("adb.exe")), c.join());
+  assert.ok(c.some((p) => p.includes("Android")));
+  const calls = [];
+  const out = "811\t1\t3725\tC:\\Android\\emulator\\qemu-system-x86_64.exe\tqemu-system-x86_64.exe -avd Pixel_8 -port 5554\n";
+  const rows = await readPs(async (f, a) => { calls.push(f); return out; }, "win32", { env: { SystemRoot: "C:\\Windows" }, exists: () => true });
+  assert.deepEqual(calls, ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+  assert.equal(rows.length, 1);
+  assert.equal(isEmulatorProcess(rows[0]), true);
+  assert.equal(runningSeconds(rows, "Pixel_8", "emulator-5554"), 3725);
+  assert.deepEqual(readWindowsProcesses(new RunFailed("x")), []);
+});
+
+test("native Windows: PowerShell is started by its full path under SystemRoot, never by bare name; none there, no process reading", async () => {
+  const calls = [], probed = [];
+  const run = async (f) => { calls.push(f); return ""; };
+  await readPs(run, "win32", { env: { SystemRoot: "D:\\Win" }, exists: (p) => (probed.push(p), true) });
+  assert.deepEqual(calls, ["D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+  assert.deepEqual(probed, calls);
+  assert.equal(powershellPath({}), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "no SystemRoot: C:\\Windows");
+  for (const bad of ["\\\\srv\\share", "//srv/share", "Windows", ".\\x"]) {
+    assert.equal(powershellPath({ SystemRoot: bad }), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", `SystemRoot ${bad} is not used`);
+  }
+  calls.length = 0;
+  assert.deepEqual(await readPs(run, "win32", { env: { SystemRoot: "C:\\Windows" }, exists: () => false }), []);
+  assert.deepEqual(calls, [], "no powershell.exe at that path: nothing is started");
+});
+
+test("native Windows: adb.exe and .bat wrappers are clients, a host-only adb.exe command is not", () => {
+  const o = { serial: "emulator-5554", single: true, ownPid: 900 };
+  const row = (pid, exe, cmd) => ({ pid, ppid: 1, exe, cmd });
+  const adb = "C:\\sdk\\platform-tools\\adb.exe";
+  assert.deepEqual(deviceUsers([row(5, adb, `${adb} shell`)], o), [{ pid: 5 }], "a bare adb.exe client counts like adb");
+  assert.deepEqual(deviceUsers([row(6, adb, `${adb} -s emulator-5554 start-server`)], o), [], "a host-only adb.exe command never does");
+  assert.deepEqual(deviceUsers([row(7, "cmd.exe", "C:\\p\\gradlew.bat :app:connectedDebugAndroidTest")], o), [{ pid: 7 }], "gradlew.bat is gradlew");
+  assert.deepEqual(deviceUsers([row(8, "adb.exe", "adb.exe -s emulator-5556 shell")], o), [], "a client naming another device does not");
+  const quoted = '"C:\\Program Files\\Android\\platform-tools\\adb.exe"';
+  assert.deepEqual(deviceUsers([{ pid: 9, ppid: 1, cmd: `${quoted} shell` }], o), [{ pid: 9 }], "a quoted command line with a space in the path is a bare adb client");
+  assert.deepEqual(deviceUsers([row(10, "C:\\Program Files\\Android\\platform-tools\\adb.exe", `${quoted} shell`)], o), [{ pid: 10 }], "so is the row's exe when known");
+  assert.deepEqual(deviceUsers([row(11, "/opt/My Tools/adb", "/opt/My Tools/adb shell")], o), [{ pid: 11 }], "a posix path with a space: the exe says adb");
+  assert.deepEqual(deviceUsers([{ pid: 12, ppid: 1, cmd: `${quoted} -s "emulator-5554" shell` }], { ...o, single: false }), [{ pid: 12 }], "a quoted device name is still the device");
+  assert.deepEqual(deviceUsers([{ pid: 13, ppid: 1, cmd: `${quoted} start-server` }], o), [], "a quoted host-only adb is not a client");
+  assert.deepEqual(deviceUsers([{ pid: 14, ppid: 1, cmd: `${quoted} -s emulator-5556 shell` }], o), [], "a quoted client naming another device does not count");
+  assert.deepEqual(deviceUsers([row(15, "cmd.exe", 'cmd.exe /c "adb -s emulator-5554 shell"')], { ...o, single: false }), [{ pid: 15 }], "a whole command in quotes still names its device");
+  assert.deepEqual(deviceUsers([row(16, "powershell.exe", 'powershell -Command "adb -s emulator-5554 logcat"')], { ...o, single: true }), [{ pid: 16 }], "so does a powershell -Command");
+  assert.deepEqual(deviceUsers([row(17, "cmd.exe", 'cmd.exe /c "adb -s emulator-5556 shell"')], o), [], "a quoted command naming another device does not count");
 });
