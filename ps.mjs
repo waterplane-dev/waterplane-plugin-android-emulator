@@ -95,12 +95,13 @@ export function instanceOf(rows, serial) {
 
 /**
  * Rows of `ps -axo pid=,ppid=,etime=,command=`: { pid, ppid, etime, cmd }. A line that does not parse is
- * dropped.
+ * dropped. Each line is trimmed first and the command must start with a non-space: `(.*\S)\s*$` backtracked
+ * quadratically on a command line of nothing but spaces, which any local account can start.
  */
 export function parsePs(text) {
   const out = [];
   for (const raw of String(text ?? "").split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*\S)\s*$/.exec(raw);
+    const m = /^(\d+)\s+(\d+)\s+(\S+)\s+(\S.*)$/.exec(raw.trim());
     if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), etime: m[3], cmd: m[4] });
   }
   return out;
@@ -113,7 +114,7 @@ export function parsePs(text) {
 export function parsePrograms(text) {
   const out = new Map();
   for (const raw of String(text ?? "").split("\n")) {
-    const m = /^\s*(\d+)\s+(.*\S)\s*$/.exec(raw);
+    const m = /^(\d+)\s+(\S.*)$/.exec(raw.trim()); // trimmed first: linear, as in parsePs
     if (m) out.set(Number(m[1]), m[2]);
   }
   return out;
