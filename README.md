@@ -30,3 +30,5 @@ This puts a picture of a running Android emulator's screen on a repo's card on w
 Regenerate the picture above with `npm run media`: it boots two AVDs of its own and an isolated waterplane host and films the tile (`tools/media/record-gif.mjs`; needs ffmpeg and a built waterplane checkout, `WATERPLANE_REPO`).
 
 Install: add this directory to `~/.config/waterplane/plugin-paths.json`, then restart waterplane (`npm run restart` in its checkout). Test: `npm test` (the manifest check needs a built waterplane checkout next to this one, or `WATERPLANE_REPO` pointing at it; without it that test skips).
+
+Pre-push check: run `npm run hooks` once per clone. Every `git push` then runs a syntax check and `npm test` first (about 2 s) and stops the push if either fails. Emergency bypass: `git push --no-verify`.
