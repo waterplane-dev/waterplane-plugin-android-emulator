@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  adbCandidates, adbSettingProblem, readPs, readWindowsProcesses, attachedCount, deviceUsers, failure, instanceOf, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
+  adbCandidates, adbSettingProblem, powershellPath, readPs, readWindowsProcesses, attachedCount, deviceUsers, failure, instanceOf, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
   pickSerial, readTile, resolveAdb, runningSeconds, savePick, shutdownShown, USERS_MAX,
 } from "../emulator.mjs";
 import { activate } from "../host.mjs";
@@ -619,12 +619,27 @@ test("native Windows: adb.exe candidates, and the process table comes from Power
   assert.ok(c.some((p) => p.includes("Android")));
   const calls = [];
   const out = "811\t1\t3725\tC:\\Android\\emulator\\qemu-system-x86_64.exe\tqemu-system-x86_64.exe -avd Pixel_8 -port 5554\n";
-  const rows = await readPs(async (f, a) => { calls.push(f); return out; }, "win32");
-  assert.deepEqual(calls, ["powershell.exe"]);
+  const rows = await readPs(async (f, a) => { calls.push(f); return out; }, "win32", { env: { SystemRoot: "C:\\Windows" }, exists: () => true });
+  assert.deepEqual(calls, ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
   assert.equal(rows.length, 1);
   assert.equal(isEmulatorProcess(rows[0]), true);
   assert.equal(runningSeconds(rows, "Pixel_8", "emulator-5554"), 3725);
   assert.deepEqual(readWindowsProcesses(new RunFailed("x")), []);
+});
+
+test("native Windows: PowerShell is started by its full path under SystemRoot, never by bare name; none there, no process reading", async () => {
+  const calls = [], probed = [];
+  const run = async (f) => { calls.push(f); return ""; };
+  await readPs(run, "win32", { env: { SystemRoot: "D:\\Win" }, exists: (p) => (probed.push(p), true) });
+  assert.deepEqual(calls, ["D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+  assert.deepEqual(probed, calls);
+  assert.equal(powershellPath({}), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "no SystemRoot: C:\\Windows");
+  for (const bad of ["\\\\srv\\share", "//srv/share", "Windows", ".\\x"]) {
+    assert.equal(powershellPath({ SystemRoot: bad }), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", `SystemRoot ${bad} is not used`);
+  }
+  calls.length = 0;
+  assert.deepEqual(await readPs(run, "win32", { env: { SystemRoot: "C:\\Windows" }, exists: () => false }), []);
+  assert.deepEqual(calls, [], "no powershell.exe at that path: nothing is started");
 });
 
 test("native Windows: adb.exe and .bat wrappers are clients, a host-only adb.exe command is not", () => {

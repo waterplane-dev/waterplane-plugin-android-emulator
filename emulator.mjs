@@ -2,7 +2,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { SERIAL_RE, isEmulatorProcess, parseEtime, runningSeconds, emulatorRows, instanceOf, parsePs, parsePrograms, USERS_MAX, deviceUsers } from "./ps.mjs";
 
 export { isEmulatorProcess, parseEtime, runningSeconds, emulatorRows, instanceOf, parsePs, parsePrograms, USERS_MAX, deviceUsers };
@@ -213,12 +213,23 @@ export function readWindowsProcesses(out) {
   return rows;
 }
 
+/** Windows PowerShell under %SystemRoot% (a drive path only; else C:\\Windows). */
+export function powershellPath(env = process.env) {
+  const root = /^[A-Za-z]:[\\/]/.test(String(env.SystemRoot ?? "")) ? env.SystemRoot : "C:\\Windows";
+  return win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
 /**
  * The host's process table: rows of `parsePs`, each with its program path (`exe`) where ps comm gave one.
  * The program column is read on its own: on macOS it is a full path that may hold spaces. [] when ps fails.
  */
-export async function readPs(run, platform = process.platform) {
-  if (platform === "win32") return readWindowsProcesses(await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WIN_PS]));
+export async function readPs(run, platform = process.platform, { env = process.env, exists = existsSync } = {}) {
+  if (platform === "win32") {
+    // By full path, never the bare name: for a bare name Windows looks in the current directory before PATH.
+    const ps = powershellPath(env);
+    if (!exists(ps)) return [];
+    return readWindowsProcesses(await run(ps, ["-NoProfile", "-NonInteractive", "-Command", WIN_PS]));
+  }
   const programs = parsePrograms(answerOf(await run("ps", ["-axo", "pid=,comm="])));
   return parsePs(answerOf(await run("ps", ["-axo", "pid=,ppid=,etime=,command="])))
     .map((r) => (programs.has(r.pid) ? { ...r, exe: programs.get(r.pid) } : r));
@@ -264,7 +275,7 @@ export async function readTile({ settings = {}, dataDir, picked = null, run = ma
   const fg = parseForeground(answerOf(await run(adb, ["-s", serial, "shell", "dumpsys", "activity", "activities"])));
   if (fg) lines.push({ text: `Showing: ${fg.pkg}${fg.activity ? ` (${fg.activity})` : ""}` });
   // One ps table for both the running time and who uses this emulator (2.15 `users`).
-  const rows = await readPs(run, platform);
+  const rows = await readPs(run, platform, { env, exists });
   // Without a name, the emulator's host pids are what lets the button tell it from a later one on the same serial.
   const instance = avd ? null : instanceOf(rows, serial);
   const running = formatRunning(runningSeconds(rows, avd, serial));
@@ -333,7 +344,7 @@ export async function shutdownShown({ settings = {}, shown = undefined, picked =
         ? `${serial} now runs ${avd}, not ${shown.avd} as shown. Nothing was shut down: refresh the tile and try again.`
         : `Could not confirm ${serial} is still ${shown.avd}. Nothing was shut down.` };
     } else if (shown.instance) {
-      const now = instanceOf(await readPs(run, platform), serial);
+      const now = instanceOf(await readPs(run, platform, { env, exists }), serial);
       if (!now) return { ok: false, message: `Could not confirm ${serial} is still the emulator shown. Nothing was shut down.` };
       if (now !== shown.instance) return { ok: false, message: `${serial} is not the emulator the tile showed (it has restarted since). Nothing was shut down: refresh the tile and try again.` };
     } else {
