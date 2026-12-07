@@ -613,6 +613,20 @@ test("adb setting must be a file named adb or adb.exe; anything else is refused,
   assert.equal(ran, false);
 });
 
+test("adb setting must be an absolute local path: relative and network (UNC) paths are refused, never probed or run", async () => {
+  assert.equal(adbSettingProblem("C:/sdk/platform-tools/adb.exe"), null);
+  for (const bad of ["adb", "adb.exe", "tools\\adb.exe", "./adb", "../sdk/adb", "\\\\server\\share\\adb.exe", "//server/share/adb", "\\\\?\\UNC\\server\\share\\adb.exe", "/\\server\\share\\adb.exe"]) {
+    assert.match(adbSettingProblem(bad) ?? "", /full path of adb on this computer/, bad);
+    assert.deepEqual(adbCandidates({ setting: bad, platform: "win32" }), [], bad);
+    const probed = [];
+    let ran = false;
+    const r = await listEmulators({ settings: { adb: bad }, platform: "win32", run: async () => { ran = true; return ""; }, exists: (p) => (probed.push(p), true) });
+    assert.match(r.failed, /full path of adb/, bad);
+    assert.deepEqual(probed, [], `${bad}: not even probed`);
+    assert.equal(ran, false, bad);
+  }
+});
+
 test("native Windows: adb.exe candidates, and the process table comes from PowerShell, not ps", async () => {
   const c = adbCandidates({ env: { PATH: "C:\\a", LOCALAPPDATA: "C:\\L" }, platform: "win32", home: "C:\\u" });
   assert.ok(c.every((p) => p.endsWith("adb.exe")), c.join());

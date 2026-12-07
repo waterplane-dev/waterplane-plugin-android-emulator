@@ -28,13 +28,18 @@ export function adbCandidates({ setting = "", env = process.env, platform = proc
 }
 
 /**
- * A sentence when the adb setting names something other than adb (its file name must be adb or adb.exe, so the
- * setting can only pick WHICH adb runs, never an arbitrary program), else null. Empty = no problem.
+ * A sentence when the adb setting names something other than a local adb, else null. Empty = no problem.
+ * Its file name must be adb or adb.exe, so the setting can only pick WHICH adb runs, never an arbitrary
+ * program; and it must be an absolute local path (`/…` or `C:\…`): a relative one resolves against the host's
+ * working directory, and a network one (`\\server\share\…`, `//server/share/…`) would make Windows connect
+ * to that server, sending the owner's credentials, at the mere existence check.
  */
 export function adbSettingProblem(setting) {
   const s = String(setting ?? "").trim();
   if (!s) return null;
-  return /^adb(?:\.exe)?$/i.test(s.split(/[\\/]/).pop()) ? null : "The adb program setting must be a file named adb (or adb.exe)";
+  if (!/^adb(?:\.exe)?$/i.test(s.split(/[\\/]/).pop())) return "The adb program setting must be a file named adb (or adb.exe)";
+  if (!/^(?:\/(?![\\/])|[A-Za-z]:[\\/])/.test(s)) return "The adb program setting must be the full path of adb on this computer, not a relative or network path";
+  return null;
 }
 
 /** The first candidate that exists, or null. */

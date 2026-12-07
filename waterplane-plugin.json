@@ -17,7 +17,7 @@
       "kind": "text",
       "key": "adb",
       "label": "adb program",
-      "note": "Optional. The full path of adb. Empty = look on the PATH, then in the Android SDK folder.",
+      "note": "Optional. The full path of adb (or adb.exe) on this computer; a relative or network path is refused. Empty = look on the PATH, then in the Android SDK folder.",
       "default": "",
       "placeholder": "/Users/you/Library/Android/sdk/platform-tools/adb"
     },
