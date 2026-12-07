@@ -1,30 +1,34 @@
 #!/usr/bin/env node
 // Records media/tile.gif (and media/tile.mp4): the tile on a repo's card on waterplane's Home screen.
 //   npm run media            (add --debug to keep the frames and the host log in a temp folder)
-// Needs: a built waterplane checkout next to this one (or WATERPLANE_REPO), with Playwright in its
+// Needs: a built waterplane checkout: WATERPLANE_REPO, or the only one next to this checkout, with Playwright in its
 // node_modules, ffmpeg, and the Android SDK (ANDROID_HOME, or ~/Library/Android/sdk | ~/Android/Sdk).
 // It boots two AVDs of its own (AVD_A, AVD_B below; override with MEDIA_AVDS="a,b"), starts an ISOLATED
 // waterplane host (temp state dir, free port, loopback) that loads this plugin, makes a fictional repo
 // "demo-app", films the tile, and shuts down only the emulators it started. Emulators that were already
 // running are listed on the tile too but are never picked, filmed or shut down.
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { findWaterplane } from "../waterplane-repo.mjs";
 
+const log = (...a) => console.log("[media]", ...a);
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-// The waterplane checkout: WATERPLANE_REPO, else the sibling directory that holds a built waterplane.
-const sibling = readdirSync(dirname(PLUGIN)).map((d) => join(dirname(PLUGIN), d)).find((d) => existsSync(join(d, "packages/host/dist/main.js")));
-const WP = process.env.WATERPLANE_REPO ?? sibling ?? join(dirname(PLUGIN), "waterplane");
+// The waterplane checkout whose code this script runs: WATERPLANE_REPO, else the ONE sibling of this checkout
+// that holds a built host and belongs to you; never a guess between several.
+const found = findWaterplane({ marker: "packages/host/dist/main.js" });
+if (found.problem) throw new Error(found.problem);
+const WP = found.path;
+log(`waterplane checkout: ${WP} (${found.how})`);
 const DEBUG = process.argv.includes("--debug");
 const [AVD_A, AVD_B] = (process.env.MEDIA_AVDS ?? "wp_demo2,wp_p8pro_2").split(",");
 const PORT_A = 5560, PORT_B = 5562; // emulator console ports (serial emulator-<port>)
 const FPS = 8, WIDTH = 300, MAX_BYTES = 2 * 1024 * 1024;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const log = (...a) => console.log("[media]", ...a);
 
 const sdk = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT, join(homedir(), "Library/Android/sdk"), join(homedir(), "Android/Sdk")]
   .find((p) => p && existsSync(join(p, "platform-tools"))) ?? null;

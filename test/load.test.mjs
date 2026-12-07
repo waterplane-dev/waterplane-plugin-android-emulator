@@ -4,15 +4,19 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { findWaterplane } from "../tools/waterplane-repo.mjs";
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
-// waterplane's source checkout, built (`npm run build`); next to this one by default.
-const WATERPLANE = process.env.WATERPLANE_REPO ?? join(dirname(REPO), "usmc");
-const CONTRACT = join(WATERPLANE, "packages/shared/dist/plugin.js");
+// waterplane's source checkout, built (`npm run build`): WATERPLANE_REPO, else the only sibling that holds it
+// and belongs to you (never a guessed directory name); none or several = the contract test skips.
+const SHARED = "packages/shared/dist/plugin.js";
 
 test("waterplane-plugin.json validates against the real plugin contract", async (t) => {
+  const found = findWaterplane({ marker: SHARED });
+  if (found.problem) { t.skip(found.problem); return; }
+  t.diagnostic(`contract from ${found.path} (${found.how})`);
   let mod;
-  try { mod = await import(pathToFileURL(CONTRACT).href); } catch (err) { t.skip(`waterplane's built shared package is not available (set WATERPLANE_REPO): ${err.message}`); return; }
+  try { mod = await import(pathToFileURL(join(found.path, SHARED)).href); } catch (err) { t.skip(`waterplane's built shared package is not available at ${found.path} (set WATERPLANE_REPO): ${err.message}`); return; }
   const manifest = JSON.parse(readFileSync(join(REPO, "waterplane-plugin.json"), "utf8"));
   assert.deepEqual(mod.manifestProblems(manifest), []);
   assert.equal(mod.pluginApiProblem(manifest.apiVersion), null);
