@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,8 @@ function tree(...withMarker) {
   mkdirSync(join(self, "packages/host/dist"), { recursive: true });
   writeFileSync(join(self, MARKER), ""); // this checkout itself never counts
   mkdirSync(join(parent, "unrelated"));
-  for (const d of withMarker) { mkdirSync(join(parent, d, "packages/host/dist"), { recursive: true }); writeFileSync(join(parent, d, MARKER), ""); }
+  // 0755 whatever the umask: a sibling that group or others may write into is refused.
+  for (const d of withMarker) { mkdirSync(join(parent, d, "packages/host/dist"), { recursive: true }); chmodSync(join(parent, d), 0o755); writeFileSync(join(parent, d, MARKER), ""); }
   return { parent, self, done: () => rmSync(parent, { recursive: true, force: true }) };
 }
 
@@ -42,9 +43,25 @@ test("findWaterplane: a sibling that belongs to another user is never chosen", (
     const stat = (d) => (d.endsWith("planted") ? { uid: 4242 } : statSync(d));
     const r = findWaterplane({ marker: MARKER, env: {}, self: t.self, stat, uid: statSync(t.self).uid });
     assert.equal(r.path, join(t.parent, "mine"));
-    assert.match(r.how, /1 more belongs to another user and is ignored/);
+    assert.match(r.how, /1 more belongs to another user or is writable by others, and is ignored/);
     assert.match(findWaterplane({ marker: MARKER, env: {}, self: t.self, stat: () => ({ uid: 4242 }), uid: 1 }).problem, /no waterplane checkout/);
   } finally { t.done(); }
+});
+
+test("findWaterplane: where the owner cannot be read (native Windows) no sibling is used; a sibling others may write into is never chosen", () => {
+  const one = tree("waterplane");
+  try {
+    const r = findWaterplane({ marker: MARKER, env: {}, self: one.self, uid: null });
+    assert.equal(r.path, undefined);
+    assert.match(r.problem, /cannot check who owns .*set WATERPLANE_REPO/);
+    assert.equal(findWaterplane({ marker: MARKER, env: { WATERPLANE_REPO: "/x/wp" }, self: one.self, uid: null }).path, "/x/wp");
+    const uid = statSync(one.self).uid;
+    for (const mode of [0o40775, 0o40757, 0o40777]) {
+      const w = findWaterplane({ marker: MARKER, env: {}, self: one.self, uid, stat: () => ({ uid, mode }) });
+      assert.match(w.problem ?? "", /no waterplane checkout .*writable by others/, mode.toString(8));
+    }
+    assert.equal(findWaterplane({ marker: MARKER, env: {}, self: one.self, uid, stat: () => ({ uid, mode: 0o40755 }) }).path, join(one.parent, "waterplane"));
+  } finally { one.done(); }
 });
 
 test("dev tooling loads waterplane code only through findWaterplane, never from a guessed sibling name", () => {
