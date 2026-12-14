@@ -4,10 +4,13 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  adbCandidates, attachedCount, deviceUsers, failure, instanceOf, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
+  adbCandidates, adbSettingProblem, isLocalAbsolute, powershellPath, readPs, readWindowsProcesses, attachedCount, deviceUsers, failure, instanceOf, isEmulatorProcess, listEmulators, makeRun, parseListing, parsePrograms, RunFailed, formatRunning, isSerial, loadPick, parseAvdName, parseDevices, parseEtime, parseForeground, parsePs,
   pickSerial, readTile, resolveAdb, runningSeconds, savePick, shutdownShown, USERS_MAX,
 } from "../emulator.mjs";
 import { activate } from "../host.mjs";
+
+// An adb setting that is a full local path on the machine running the tests (for calls that leave `platform` at its default).
+const ADB = process.platform === "win32" ? "C:\\x\\adb.exe" : "/x/adb";
 
 const DEVICES = `List of devices attached
 emulator-5554          device product:sdk_gwear_arm64 model:sdk_gwear_arm64 device:emu64a transport_id:1
@@ -172,7 +175,7 @@ test("users: each pid once, at most USERS_MAX", () => {
 });
 
 test("adb candidates and resolution", () => {
-  assert.deepEqual(adbCandidates({ setting: " /x/adb " }), ["/x/adb"]);
+  assert.deepEqual(adbCandidates({ setting: " /x/adb ", platform: "darwin" }), ["/x/adb"]);
   const c = adbCandidates({ env: { PATH: "/a:/b", ANDROID_HOME: "/h" }, platform: "darwin", home: "/u" });
   assert.deepEqual(c, ["/a/adb", "/b/adb", "/h/platform-tools/adb", "/u/Library/Android/sdk/platform-tools/adb"]);
   assert.deepEqual(adbCandidates({ env: {}, platform: "linux", home: "/u" }), ["/u/Android/Sdk/platform-tools/adb"]);
@@ -188,13 +191,13 @@ test("readTile: no adb is one note, no throw", async () => {
 
 test("readTile: no emulator", async () => {
   const run = async () => "List of devices attached\nR5CT1234 device usb:1\n";
-  const r = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, run });
+  const r = await readTile({ settings: { adb: ADB }, exists: () => true, run });
   assert.equal(r.reading.note, "No Android emulator is running.");
   assert.equal(r.reading.frame, null);
 });
 
 test("readTile: adb that does not answer is a warning, never \"no emulator is running\"", async () => {
-  const r = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, run: async () => null });
+  const r = await readTile({ settings: { adb: ADB }, exists: () => true, run: async () => null });
   assert.equal(r.reading.note, "adb did not answer.");
   assert.equal(r.status.tone, "warn");
   assert.equal(r.reading.frame, null);
@@ -392,7 +395,7 @@ test("host: the shutdown button acts on what the last read() showed; another act
   const reg = {};
   const dataDir = mkdtempSync(join(tmpdir(), "emu-host-"));
   try {
-    activate({ dataDir, settings: () => ({ adb: "/x/adb" }), setStatus: () => {},
+    activate({ dataDir, settings: () => ({ adb: ADB }), setStatus: () => {},
       tile: (d) => { reg.tile = d; return () => {}; }, on: (ev, fn) => { reg[ev] = fn; return () => {}; } },
     { run: a.run, exists: () => true });
     assert.match((await reg.action({ action: "shutdown" })).message, /^2 emulators are running and none is picked/, "no reading yet, two running");
@@ -407,12 +410,12 @@ test("host: the shutdown button acts on what the last read() showed; another act
 test("listEmulators: the tile and the button read adb the same way, and a failure is never an empty list", async () => {
   assert.deepEqual(await listEmulators({ settings: {}, env: {}, platform: "linux", exists: () => false, run: async () => DEVICES }),
     { failed: "adb not found — set its path in this plugin's settings" });
-  assert.deepEqual(await listEmulators({ settings: { adb: "/x/adb" }, exists: () => true, run: async () => null }), { failed: "adb did not answer" });
-  assert.deepEqual(await listEmulators({ settings: { adb: "/x/adb" }, exists: () => true, run: async () => DEVICES }),
-    { adb: "/x/adb", serials: ["emulator-5554", "emulator-5558"], attached: 4 });
+  assert.deepEqual(await listEmulators({ settings: { adb: ADB }, exists: () => true, run: async () => null }), { failed: "adb did not answer" });
+  assert.deepEqual(await listEmulators({ settings: { adb: ADB }, exists: () => true, run: async () => DEVICES }),
+    { adb: ADB, serials: ["emulator-5554", "emulator-5558"], attached: 4 });
   const deaf = async () => null;
-  const tile = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, run: deaf });
-  const button = await shutdownShown({ settings: { adb: "/x/adb" }, exists: () => true, run: deaf });
+  const tile = await readTile({ settings: { adb: ADB }, exists: () => true, run: deaf });
+  const button = await shutdownShown({ settings: { adb: ADB }, exists: () => true, run: deaf });
   assert.equal(tile.reading.note, "adb did not answer.");
   assert.equal(button.message, "adb did not answer. Nothing was shut down.");
 });
@@ -422,7 +425,7 @@ test("host: the tile's pick survives a restart, is kept when adb does not answer
   const start = (listing) => {
     const box = { devices: listing }, base = killAdb(), reg = {};
     const run = async (f, a) => (a.join(" ") === "devices -l" ? box.devices : base.run(f, a));
-    activate({ dataDir, settings: () => ({ adb: "/x/adb" }), setStatus: () => {},
+    activate({ dataDir, settings: () => ({ adb: ADB }), setStatus: () => {},
       tile: (d) => { reg.tile = d; return () => {}; }, on: (ev, fn) => { reg[ev] = fn; return () => {}; } },
     { run, exists: () => true });
     return { reg, box };
@@ -508,11 +511,11 @@ test("makeRun: a failure says why — not found, exit code with the first error 
 test("the reason reaches the tile and the button; a reason-less failure reads as before", async () => {
   const slow = new RunFailed("timed out after 6 s");
   const deaf = async () => slow;
-  const tile = await readTile({ settings: { adb: "/x/adb" }, exists: () => true, run: deaf });
+  const tile = await readTile({ settings: { adb: ADB }, exists: () => true, run: deaf });
   assert.equal(tile.reading.note, "adb did not answer (timed out after 6 s).");
   assert.equal(tile.status.tone, "warn");
   assert.equal(tile.pickGone, false);
-  assert.equal((await shutdownShown({ settings: { adb: "/x/adb" }, exists: () => true, run: deaf })).message, "adb did not answer (timed out after 6 s). Nothing was shut down.");
+  assert.equal((await shutdownShown({ settings: { adb: ADB }, exists: () => true, run: deaf })).message, "adb did not answer (timed out after 6 s). Nothing was shut down.");
   const a = killAdb();
   const noKill = async (f, args) => (args.join(" ").endsWith("emu kill") ? new RunFailed("exited with 1: error: device offline") : a.run(f, args));
   assert.deepEqual(await shutdownShown({ ...SD, shown: { serial: "emulator-5554", avd: "Pixel_7" }, run: noKill }),
@@ -599,4 +602,116 @@ test("instanceOf: the launcher and its qemu together are one run; a program colu
   assert.equal((await shutdownShown({ ...SD, shown: { serial: "emulator-5554", avd: null, instance: "812" }, run })).message,
     "Could not confirm emulator-5554 is still the emulator shown. Nothing was shut down.");
   assert.deepEqual(kills, []);
+});
+
+test("adb setting must be a file named adb or adb.exe; anything else is refused, not run", async () => {
+  assert.equal(adbSettingProblem("/Users/u/sdk/platform-tools/adb", "darwin"), null);
+  assert.equal(adbSettingProblem("C:\\sdk\\platform-tools\\adb.exe", "win32"), null);
+  assert.equal(adbSettingProblem("", "darwin"), null);
+  assert.match(adbSettingProblem("/bin/sh", "linux"), /named adb/);
+  assert.deepEqual(adbCandidates({ setting: "/bin/sh", platform: "linux" }), []);
+  let ran = false;
+  const r = await listEmulators({ settings: { adb: "/bin/sh" }, platform: "linux", run: async () => { ran = true; return ""; }, exists: () => true });
+  assert.match(r.failed, /named adb/);
+  assert.equal(ran, false);
+});
+
+test("adb setting must be an absolute local path: relative and network (UNC) paths are refused, never probed or run", async () => {
+  assert.equal(adbSettingProblem("C:/sdk/platform-tools/adb.exe", "win32"), null);
+  // "/sdk/adb.exe" and "/??/UNC/…": a bare slash is no drive path on Windows (the second may reach a server).
+  for (const bad of ["adb", "adb.exe", "tools\\adb.exe", "./adb", "../sdk/adb", "\\\\server\\share\\adb.exe", "//server/share/adb", "\\\\?\\UNC\\server\\share\\adb.exe", "/\\server\\share\\adb.exe", "/sdk/adb.exe", "/??/UNC/server/share/adb.exe"]) {
+    assert.match(adbSettingProblem(bad, "win32") ?? "", /full path of adb on this computer/, bad);
+    assert.deepEqual(adbCandidates({ setting: bad, platform: "win32" }), [], bad);
+    const probed = [];
+    let ran = false;
+    const r = await listEmulators({ settings: { adb: bad }, platform: "win32", run: async () => { ran = true; return ""; }, exists: (p) => (probed.push(p), true) });
+    assert.match(r.failed, /full path of adb/, bad);
+    assert.deepEqual(probed, [], `${bad}: not even probed`);
+    assert.equal(ran, false, bad);
+  }
+});
+
+test("adb setting is judged by the platform's own path rules: on macOS and Linux a drive path is relative and a backslash is part of a file name", async () => {
+  for (const platform of ["darwin", "linux"]) {
+    assert.equal(adbSettingProblem("/opt/sdk/platform-tools/adb", platform), null);
+    // Relative there: a folder named "C:" under the host's working directory.
+    for (const bad of ["C:/x/adb", "C:\\x\\adb.exe", "adb", "./adb", "//server/share/adb"]) {
+      assert.notEqual(adbSettingProblem(bad, platform), null, `${platform} ${bad}`);
+      assert.deepEqual(adbCandidates({ setting: bad, platform }), [], `${platform} ${bad}`);
+    }
+    // A file named `evil\adb` in /tmp is not a file named adb.
+    assert.match(adbSettingProblem("/tmp/evil\\adb", platform), /named adb/);
+    assert.match(adbSettingProblem("/tmp/adb\\evil", platform), /named adb/);
+    const probed = [];
+    let ran = false;
+    const r = await listEmulators({ settings: { adb: "C:/x/adb" }, platform, run: async () => { ran = true; return ""; }, exists: (p) => (probed.push(p), true) });
+    assert.match(r.failed, /full path of adb/);
+    assert.deepEqual(probed, []);
+    assert.equal(ran, false);
+  }
+  assert.equal(isLocalAbsolute("/a/b", "linux"), true);
+  assert.equal(isLocalAbsolute("/a\\b", "linux"), false);
+  assert.equal(isLocalAbsolute("C:\\a", "win32"), true);
+  assert.equal(isLocalAbsolute("/a/b", "win32"), false);
+});
+
+test("adb lookup without the setting: relative and network entries of PATH and the SDK variables are skipped, never probed", () => {
+  const probed = [];
+  const win = { env: { PATH: ".;bin;\\\\srv\\share;//srv/share;C:\\a", ANDROID_HOME: "\\\\srv\\sdk", ANDROID_SDK_ROOT: "sdk", LOCALAPPDATA: "C:\\L" }, platform: "win32", home: "C:\\u" };
+  const w = adbCandidates(win);
+  assert.equal(w.length, 2, w.join(" | "));
+  assert.ok(w.every((p) => /^C:\\/.test(p) && p.endsWith("adb.exe")), w.join(" | "));
+  resolveAdb(win, (p) => (probed.push(p), false));
+  assert.deepEqual(probed, w);
+  const posix = adbCandidates({ env: { PATH: ".:bin:/a::rel/x", ANDROID_HOME: "sdk", ANDROID_SDK_ROOT: "/s" }, platform: "linux", home: "/u" });
+  assert.deepEqual(posix, ["/a/adb", "/s/platform-tools/adb", "/u/Android/Sdk/platform-tools/adb"]);
+});
+
+test("native Windows: adb.exe candidates, and the process table comes from PowerShell, not ps", async () => {
+  const c = adbCandidates({ env: { PATH: "C:\\a", LOCALAPPDATA: "C:\\L" }, platform: "win32", home: "C:\\u" });
+  assert.ok(c.every((p) => p.endsWith("adb.exe")), c.join());
+  assert.ok(c.some((p) => p.includes("Android")));
+  const calls = [];
+  const out = "811\t1\t3725\tC:\\Android\\emulator\\qemu-system-x86_64.exe\tqemu-system-x86_64.exe -avd Pixel_8 -port 5554\n";
+  const rows = await readPs(async (f, a) => { calls.push(f); return out; }, "win32", { env: { SystemRoot: "C:\\Windows" }, exists: () => true });
+  assert.deepEqual(calls, ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+  assert.equal(rows.length, 1);
+  assert.equal(isEmulatorProcess(rows[0]), true);
+  assert.equal(runningSeconds(rows, "Pixel_8", "emulator-5554"), 3725);
+  assert.deepEqual(readWindowsProcesses(new RunFailed("x")), []);
+});
+
+test("native Windows: PowerShell is started by its full path under SystemRoot, never by bare name; none there, no process reading", async () => {
+  const calls = [], probed = [];
+  const run = async (f) => { calls.push(f); return ""; };
+  await readPs(run, "win32", { env: { SystemRoot: "D:\\Win" }, exists: (p) => (probed.push(p), true) });
+  assert.deepEqual(calls, ["D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+  assert.deepEqual(probed, calls);
+  assert.equal(powershellPath({}), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "no SystemRoot: C:\\Windows");
+  for (const bad of ["\\\\srv\\share", "//srv/share", "Windows", ".\\x"]) {
+    assert.equal(powershellPath({ SystemRoot: bad }), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", `SystemRoot ${bad} is not used`);
+  }
+  calls.length = 0;
+  assert.deepEqual(await readPs(run, "win32", { env: { SystemRoot: "C:\\Windows" }, exists: () => false }), []);
+  assert.deepEqual(calls, [], "no powershell.exe at that path: nothing is started");
+});
+
+test("native Windows: adb.exe and .bat wrappers are clients, a host-only adb.exe command is not", () => {
+  const o = { serial: "emulator-5554", single: true, ownPid: 900 };
+  const row = (pid, exe, cmd) => ({ pid, ppid: 1, exe, cmd });
+  const adb = "C:\\sdk\\platform-tools\\adb.exe";
+  assert.deepEqual(deviceUsers([row(5, adb, `${adb} shell`)], o), [{ pid: 5 }], "a bare adb.exe client counts like adb");
+  assert.deepEqual(deviceUsers([row(6, adb, `${adb} -s emulator-5554 start-server`)], o), [], "a host-only adb.exe command never does");
+  assert.deepEqual(deviceUsers([row(7, "cmd.exe", "C:\\p\\gradlew.bat :app:connectedDebugAndroidTest")], o), [{ pid: 7 }], "gradlew.bat is gradlew");
+  assert.deepEqual(deviceUsers([row(8, "adb.exe", "adb.exe -s emulator-5556 shell")], o), [], "a client naming another device does not");
+  const quoted = '"C:\\Program Files\\Android\\platform-tools\\adb.exe"';
+  assert.deepEqual(deviceUsers([{ pid: 9, ppid: 1, cmd: `${quoted} shell` }], o), [{ pid: 9 }], "a quoted command line with a space in the path is a bare adb client");
+  assert.deepEqual(deviceUsers([row(10, "C:\\Program Files\\Android\\platform-tools\\adb.exe", `${quoted} shell`)], o), [{ pid: 10 }], "so is the row's exe when known");
+  assert.deepEqual(deviceUsers([row(11, "/opt/My Tools/adb", "/opt/My Tools/adb shell")], o), [{ pid: 11 }], "a posix path with a space: the exe says adb");
+  assert.deepEqual(deviceUsers([{ pid: 12, ppid: 1, cmd: `${quoted} -s "emulator-5554" shell` }], { ...o, single: false }), [{ pid: 12 }], "a quoted device name is still the device");
+  assert.deepEqual(deviceUsers([{ pid: 13, ppid: 1, cmd: `${quoted} start-server` }], o), [], "a quoted host-only adb is not a client");
+  assert.deepEqual(deviceUsers([{ pid: 14, ppid: 1, cmd: `${quoted} -s emulator-5556 shell` }], o), [], "a quoted client naming another device does not count");
+  assert.deepEqual(deviceUsers([row(15, "cmd.exe", 'cmd.exe /c "adb -s emulator-5554 shell"')], { ...o, single: false }), [{ pid: 15 }], "a whole command in quotes still names its device");
+  assert.deepEqual(deviceUsers([row(16, "powershell.exe", 'powershell -Command "adb -s emulator-5554 logcat"')], { ...o, single: true }), [{ pid: 16 }], "so does a powershell -Command");
+  assert.deepEqual(deviceUsers([row(17, "cmd.exe", 'cmd.exe /c "adb -s emulator-5556 shell"')], o), [], "a quoted command naming another device does not count");
 });
