@@ -14,7 +14,7 @@ const OUT_MAX = 12 * 1024 * 1024;
 /** adb candidates, in order, for a given environment. */
 export function adbCandidates({ setting = "", env = process.env, platform = process.platform, home = homedir() } = {}) {
   const s = String(setting ?? "").trim();
-  if (s) return adbSettingProblem(s) ? [] : [s];
+  if (s) return adbSettingProblem(s, platform) ? [] : [s];
   // On native Windows the program is adb.exe: existsSync("…\\adb") never finds it.
   const name = platform === "win32" ? "adb.exe" : "adb";
   const out = [];
@@ -28,17 +28,27 @@ export function adbCandidates({ setting = "", env = process.env, platform = proc
 }
 
 /**
- * A sentence when the adb setting names something other than a local adb, else null. Empty = no problem.
- * Its file name must be adb or adb.exe, so the setting can only pick WHICH adb runs, never an arbitrary
- * program; and it must be an absolute local path (`/…` or `C:\…`): a relative one resolves against the host's
- * working directory, and a network one (`\\server\share\…`, `//server/share/…`) would make Windows connect
- * to that server, sending the owner's credentials, at the mere existence check.
+ * Whether `p` is an absolute path on this computer, by the platform's own rules. Windows: a drive path
+ * (`C:\…`, `C:/…`); never `\\server\share\…` or `//server/share/…`, which Windows connects to (sending the
+ * owner's credentials) at the mere existence check, and never a bare `/…`. Elsewhere: one leading `/` and
+ * no backslash: there `C:/x` is a relative path and a backslash is part of a file's name.
  */
-export function adbSettingProblem(setting) {
+export function isLocalAbsolute(p, platform = process.platform) {
+  const s = String(p ?? "");
+  return platform === "win32" ? /^[A-Za-z]:[\\/]/.test(s) : /^\/(?!\/)/.test(s) && !s.includes("\\");
+}
+
+/**
+ * A sentence when the adb setting names something other than a local adb, else null. Empty = no problem.
+ * It must be an absolute local path for `platform` (`isLocalAbsolute`): a relative one resolves against the
+ * host's working directory. And its file name must be adb or adb.exe, so the setting can only pick WHICH adb
+ * runs, never an arbitrary program; the name is what follows the last separator of that platform.
+ */
+export function adbSettingProblem(setting, platform = process.platform) {
   const s = String(setting ?? "").trim();
   if (!s) return null;
-  if (!/^adb(?:\.exe)?$/i.test(s.split(/[\\/]/).pop())) return "The adb program setting must be a file named adb (or adb.exe)";
-  if (!/^(?:\/(?![\\/])|[A-Za-z]:[\\/])/.test(s)) return "The adb program setting must be the full path of adb on this computer, not a relative or network path";
+  if (!/^adb(?:\.exe)?$/i.test(s.split(platform === "win32" ? /[\\/]/ : "/").pop())) return "The adb program setting must be a file named adb (or adb.exe)";
+  if (!isLocalAbsolute(s, platform)) return "The adb program setting must be the full path of adb on this computer, not a relative or network path";
   return null;
 }
 
@@ -191,7 +201,7 @@ const ADB_DEAF = "adb did not answer";
  * { adb, serials, attached }: the running emulators and how many devices adb lists at all.
  */
 export async function listEmulators({ settings = {}, run, exists = existsSync, platform = process.platform, env = process.env } = {}) {
-  const bad = adbSettingProblem(settings.adb);
+  const bad = adbSettingProblem(settings.adb, platform);
   if (bad) return { failed: bad };
   const adb = resolveAdb({ setting: settings.adb, env, platform }, exists);
   if (!adb) return { failed: ADB_MISSING };
