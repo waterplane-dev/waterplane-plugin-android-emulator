@@ -11,7 +11,7 @@ export const FRAME_MAX = 2_000_000;
 const EXEC_TIMEOUT_MS = 6000;
 const OUT_MAX = 12 * 1024 * 1024;
 
-/** adb candidates, in order, for a given environment. */
+/** adb candidates, in order, for a given environment: full local paths only (`isLocalAbsolute`). */
 export function adbCandidates({ setting = "", env = process.env, platform = process.platform, home = homedir() } = {}) {
   const s = String(setting ?? "").trim();
   if (s) return adbSettingProblem(s, platform) ? [] : [s];
@@ -24,7 +24,9 @@ export function adbCandidates({ setting = "", env = process.env, platform = proc
   if (platform === "darwin") out.push(join(home, "Library", "Android", "sdk", "platform-tools", name));
   else if (platform === "win32") out.push(join(env.LOCALAPPDATA || join(home, "AppData", "Local"), "Android", "Sdk", "platform-tools", name));
   else out.push(join(home, "Android", "Sdk", "platform-tools", name));
-  return out;
+  // Same rule as the setting: a relative entry (`.`, `bin`) would run an adb from the host's working
+  // directory, and a network one would be connected to at every reading.
+  return out.filter((p) => isLocalAbsolute(p, platform));
 }
 
 /**

@@ -655,6 +655,18 @@ test("adb setting is judged by the platform's own path rules: on macOS and Linux
   assert.equal(isLocalAbsolute("/a/b", "win32"), false);
 });
 
+test("adb lookup without the setting: relative and network entries of PATH and the SDK variables are skipped, never probed", () => {
+  const probed = [];
+  const win = { env: { PATH: ".;bin;\\\\srv\\share;//srv/share;C:\\a", ANDROID_HOME: "\\\\srv\\sdk", ANDROID_SDK_ROOT: "sdk", LOCALAPPDATA: "C:\\L" }, platform: "win32", home: "C:\\u" };
+  const w = adbCandidates(win);
+  assert.equal(w.length, 2, w.join(" | "));
+  assert.ok(w.every((p) => /^C:\\/.test(p) && p.endsWith("adb.exe")), w.join(" | "));
+  resolveAdb(win, (p) => (probed.push(p), false));
+  assert.deepEqual(probed, w);
+  const posix = adbCandidates({ env: { PATH: ".:bin:/a::rel/x", ANDROID_HOME: "sdk", ANDROID_SDK_ROOT: "/s" }, platform: "linux", home: "/u" });
+  assert.deepEqual(posix, ["/a/adb", "/s/platform-tools/adb", "/u/Android/Sdk/platform-tools/adb"]);
+});
+
 test("native Windows: adb.exe candidates, and the process table comes from PowerShell, not ps", async () => {
   const c = adbCandidates({ env: { PATH: "C:\\a", LOCALAPPDATA: "C:\\L" }, platform: "win32", home: "C:\\u" });
   assert.ok(c.every((p) => p.endsWith("adb.exe")), c.join());
