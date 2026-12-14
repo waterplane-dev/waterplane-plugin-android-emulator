@@ -16,7 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { findWaterplane } from "../waterplane-repo.mjs";
-import { TOKEN, cleanWork, homeOf, tokenCopyOf } from "./work-dir.mjs";
+import { TOKEN, cleanWork, guardWork, homeOf, tokenCopyOf } from "./work-dir.mjs";
 
 const log = (...a) => console.log("[media]", ...a);
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -62,7 +62,7 @@ async function cleanup() {
   }
   cleanWork(work, { debug: DEBUG }); // the token copy goes always; --debug keeps only frames and the host log
 }
-process.on("SIGINT", async () => { await cleanup(); process.exit(130); });
+guardWork(work, cleanup); // Ctrl-C, a closed terminal, kill, an uncaught error: same cleanup; the token copy goes at every exit
 
 async function bootEmulator(avd, port) {
   const serial = `emulator-${port}`;
@@ -93,7 +93,7 @@ async function main() {
   for (const d of [ROOT, CONFIG, HOME]) mkdirSync(d, { recursive: true });
   // The host runs with a HOME of its own (nothing of the real one is read or written), but `adb emu ...` needs the
   // emulator console's token, which lives in the real HOME: a copy of just that file (a symlink is not accepted),
-  // removed by cleanup() always, also with --debug.
+  // removed by cleanup() always, also with --debug, and at every exit (guardWork).
   const token = join(homedir(), TOKEN);
   if (existsSync(token)) { copyFileSync(token, tokenCopyOf(work)); chmodSync(tokenCopyOf(work), 0o600); }
   writeFileSync(join(CONFIG, "plugin-paths.json"), JSON.stringify({ paths: [PLUGIN] }));
